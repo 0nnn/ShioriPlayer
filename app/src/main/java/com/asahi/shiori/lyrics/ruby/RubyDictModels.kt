@@ -47,10 +47,8 @@ data class RubyBackendMatchResponse(
     val rules: List<String>
 )
 
-data class RubyDictSyncInfo(
-    val songCount: Int = 0,
-    val lastSyncMs: Long = 0L,
-    val isSyncing: Boolean = false
+data class RubyDictCacheInfo(
+    val cachedSongCount: Int = 0
 )
 
 object RubyDictParser {
@@ -240,5 +238,27 @@ object RubyDictMatcher {
             }
         }
         return false
+    }
+
+    fun hasUnannotatedKanji(lyrics: ParsedLyrics): Boolean {
+        for (line in lyrics.lines) {
+            if (line.isInterlude || line.plainText.isBlank()) continue
+            val t = line.plainText
+            if (com.asahi.shiori.lyrics.parser.LyricCreditFilter.isCreditLine(t)) continue
+            for (i in t.indices) {
+                if (!isKanji(t[i])) continue
+                val covered = line.rubies.any { i in it.startIndex..it.endIndex }
+                if (!covered) return true
+            }
+        }
+        return false
+    }
+
+    private fun isKanji(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x4E00..0x9FFF ||
+            code in 0x3400..0x4DBF ||
+            code in 0xF900..0xFAFF ||
+            code == 0x3005
     }
 }

@@ -122,13 +122,10 @@
     <string name="settings_performance_lyric_embedded_first">Prefer Embedded Lyrics</string>
     <string name="settings_ruby_dict_section">Online Ruby Dictionary</string>
     <string name="settings_ruby_dict_enable">Enable Online Dictionary</string>
-    <string name="settings_ruby_dict_count">%1$d songs</string>
+    <string name="settings_ruby_dict_count">Cached %1$d</string>
     <string name="settings_ruby_dict_source">Source &amp; API</string>
     <string name="settings_ruby_dict_repo_url">Dictionary Repo URL</string>
     <string name="settings_ruby_dict_api_url">Backend API (Optional)</string>
-    <string name="settings_ruby_dict_sync_now">Sync Now</string>
-    <string name="settings_ruby_dict_sync_ok">Synced %1$d songs</string>
-    <string name="settings_ruby_dict_sync_failed">Sync failed</string>
     <string name="settings_ruby_dict_clear_cache">Clear Dictionary Cache</string>
     <string name="settings_ruby_dict_cache_cleared">Dictionary cache cleared</string>
     <string name="settings_ruby_dict_open_repo">View Dictionary on GitHub</string>

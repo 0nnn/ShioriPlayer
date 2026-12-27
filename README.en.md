@@ -63,7 +63,7 @@ Grab the latest `Shiori_*.apk` from [**GitHub Releases**](https://github.com/0nn
 ## Features
 
 - **Lyrics & Furigana** — Native LRC, Enhanced-LRC, and TTML2 (AMLL) support with word-by-word highlight, balanced line wrapping, ruby/furigana annotations, redundant parenthetical ruby cleanup, credit line filtering, and per-track timing offset.
-- **Online Ruby Dictionary** — Syncs on launch with [shiori-ruby-dict](https://github.com/0nnn/shiori-ruby-dict) using MinHash lyric fingerprinting and context-anchored rules, with optional custom repository and API endpoints.
+- **Online Ruby Dictionary** — Fetches on demand during playback and caches locally from [shiori-ruby-dict](https://github.com/0nnn/shiori-ruby-dict) using MinHash lyric fingerprinting and context-anchored rules, with optional custom repository and API endpoints.
 - **Landscape Vertical Reading & Arc Switcher** — Vertical CJK lyric layout (ruby on the right, translation on the left), immersive full-screen mode, minimal vertical scrubber, arc playlist switcher, and smooth portrait/landscape rotation transitions.
 - **AI Auto-Translation** — Connect any OpenAI-compatible endpoint to fill missing translations on the fly. Results are cached locally only — audio files are never touched and existing translations are never overwritten.
 - **High-Resolution Local Playback** — Powered by AndroidX Media3 and bundled FFmpeg decoders for FLAC, ALAC, WAV, OPUS, MP3, and more. Includes ReplayGain, USB bit-perfect output, audio offload, fade in/out, crossfade, real-time vocal attenuation, and a tension-crown sleep timer.

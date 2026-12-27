@@ -121,13 +121,10 @@
     <string name="settings_performance_lyric_embedded_first">內嵌歌詞優先</string>
     <string name="settings_ruby_dict_section">線上注音詞庫</string>
     <string name="settings_ruby_dict_enable">啟用線上詞庫</string>
-    <string name="settings_ruby_dict_count">%1$d 首</string>
+    <string name="settings_ruby_dict_count">已快取 %1$d 首</string>
     <string name="settings_ruby_dict_source">詞庫來源與介面</string>
     <string name="settings_ruby_dict_repo_url">詞庫倉庫網址</string>
     <string name="settings_ruby_dict_api_url">後端 API（選填）</string>
-    <string name="settings_ruby_dict_sync_now">立即同步</string>
-    <string name="settings_ruby_dict_sync_ok">已同步 %1$d 首</string>
-    <string name="settings_ruby_dict_sync_failed">同步失敗</string>
     <string name="settings_ruby_dict_clear_cache">清除詞庫快取</string>
     <string name="settings_ruby_dict_cache_cleared">詞庫快取已清除</string>
     <string name="settings_ruby_dict_open_repo">在 GitHub 上查看詞庫</string>

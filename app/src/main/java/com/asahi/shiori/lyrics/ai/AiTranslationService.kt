@@ -4,6 +4,8 @@ import android.content.Context
 import com.asahi.shiori.R
 import com.asahi.shiori.domain.model.AiTargetLanguage
 import com.asahi.shiori.lyrics.model.ParsedLyrics
+import com.asahi.shiori.lyrics.parser.LyricCreditFilter
+import com.asahi.shiori.lyrics.ruby.CjkVariantFolder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -32,12 +34,13 @@ data class AiApiConfig(
 )
 
 data class AiTranslationRequestItem(
-    val index: Int,
-    val src: String
+    val id: Int,
+    val src: String,
+    val lineIndices: List<Int>
 )
 
 data class AiTranslationResponseItem(
-    val index: Int,
+    val id: Int,
     val tran: String
 )
 
@@ -95,12 +98,12 @@ fun formatAiError(
 }
 
 /**
- * OpenAI-compatible AI lyric translation engine inspired by Kifranei/lyricon's
- * index-aligned JSON protocol and poetic style instructions.
+ * OpenAI-compatible AI lyric translation engine.
  *
  * - Pure non-destructive overlay: never modifies audio files or embedded tags.
- * - Translates both fully untranslated lyrics and individual lines missing translations
- *   (LRC and TTML alike), while strictly skipping lines that already have translations.
+ * - Filters production credits, vocal fillers, and lines already in the target language locally.
+ * - Deduplicates repeated lyric lines and uses compact `id|text` -> `{"id":"tran"}` payloads
+ *   to cut prompt/output tokens and keep chorus translations consistent.
  */
 @Singleton
 class AiTranslationService @Inject constructor() {
@@ -130,7 +133,7 @@ class AiTranslationService @Inject constructor() {
         val endpoint = normalizeChatCompletionsUrl(config.baseUrl)
             ?: return AiParsedTranslateResult.Failure(AiErrorCode.INVALID_BASE_URL)
 
-        val candidates = collectUntranslatedCandidates(parsedLyrics)
+        val candidates = collectUntranslatedCandidates(parsedLyrics, targetLanguage)
         if (!candidates.hasAnyLyricLine) {
             return AiParsedTranslateResult.Failure(AiErrorCode.NO_LYRICS)
         }
@@ -155,7 +158,14 @@ class AiTranslationService @Inject constructor() {
             is InternalCallResult.Success -> call.items
         }
 
-        val indexToTran = translatedItems.associate { it.index to it.tran }
+        val idToItem = candidates.requestItems.associateBy { it.id }
+        val indexToTran = LinkedHashMap<Int, String>(translatedItems.size * 2)
+        for (res in translatedItems) {
+            val item = idToItem[res.id] ?: continue
+            for (lineIdx in item.lineIndices) {
+                indexToTran[lineIdx] = res.tran
+            }
+        }
         return applyTranslationsToParsedLyrics(parsedLyrics, indexToTran)
     }
 
@@ -205,19 +215,57 @@ class AiTranslationService @Inject constructor() {
         val requestItems: List<AiTranslationRequestItem>
     )
 
-    internal fun collectUntranslatedCandidates(parsedLyrics: ParsedLyrics): ParsedTranslationCandidates {
+    internal fun collectUntranslatedCandidates(
+        parsedLyrics: ParsedLyrics,
+        targetLanguage: AiTargetLanguage = AiTargetLanguage.ZH_CN
+    ): ParsedTranslationCandidates {
         var hasAnyLyricLine = false
-        val requestItems = ArrayList<AiTranslationRequestItem>()
-        parsedLyrics.lines.forEachIndexed { idx, line ->
-            if (line.isInterlude || line.plainText.isBlank()) return@forEachIndexed
+        var songHasJapaneseKana = false
+        var songHasHangul = false
+
+        for (line in parsedLyrics.lines) {
+            if (line.isInterlude || line.plainText.isBlank()) continue
+            val trimmed = line.plainText.trim()
+            if (LyricCreditFilter.isCreditLine(trimmed)) continue
             hasAnyLyricLine = true
-            if (!line.translation.isNullOrBlank()) return@forEachIndexed
-            val cleanSrc = line.plainText.trim()
-            if (shouldRequestTranslation(cleanSrc)) {
-                requestItems.add(AiTranslationRequestItem(index = idx, src = cleanSrc))
+            for (ch in trimmed) {
+                if (CjkVariantFolder.isKana(ch)) songHasJapaneseKana = true
+                if (isHangul(ch)) songHasHangul = true
             }
         }
-        return ParsedTranslationCandidates(hasAnyLyricLine = hasAnyLyricLine, requestItems = requestItems)
+        if (!hasAnyLyricLine) {
+            return ParsedTranslationCandidates(hasAnyLyricLine = false, requestItems = emptyList())
+        }
+
+        val grouped = LinkedHashMap<String, Pair<String, MutableList<Int>>>()
+        parsedLyrics.lines.forEachIndexed { idx, line ->
+            if (line.isInterlude || line.plainText.isBlank()) return@forEachIndexed
+            if (!line.translation.isNullOrBlank()) return@forEachIndexed
+            val cleanSrc = line.plainText.trim()
+            if (!shouldRequestTranslation(cleanSrc, targetLanguage, songHasJapaneseKana, songHasHangul)) {
+                return@forEachIndexed
+            }
+            val key = normalizeDedupKey(cleanSrc)
+            val existing = grouped[key]
+            if (existing != null) {
+                existing.second.add(idx)
+            } else {
+                grouped[key] = cleanSrc to mutableListOf(idx)
+            }
+        }
+
+        val requestItems = ArrayList<AiTranslationRequestItem>(grouped.size)
+        var nextId = 0
+        for ((src, indices) in grouped.values) {
+            requestItems.add(
+                AiTranslationRequestItem(
+                    id = nextId++,
+                    src = src,
+                    lineIndices = indices
+                )
+            )
+        }
+        return ParsedTranslationCandidates(hasAnyLyricLine = true, requestItems = requestItems)
     }
 
     private fun requestTranslations(
@@ -234,8 +282,8 @@ class AiTranslationService @Inject constructor() {
             trackTitle = trackTitle,
             trackArtist = trackArtist
         )
-        val userPayload = buildUserJsonPayload(requestItems)
-        val requestIndices = requestItems.map { it.index }.toSet()
+        val userPayload = buildCompactUserPayload(requestItems)
+        val requestIds = requestItems.map { it.id }.toSet()
 
         val rawResponse = try {
             postChatCompletion(endpoint, apiKey, model, systemPrompt, userPayload, includeJsonResponseFormat = true)
@@ -259,7 +307,7 @@ class AiTranslationService @Inject constructor() {
         val assistantText = extractAssistantContent(rawResponse)
             ?: return InternalCallResult.Failure(AiErrorCode.INVALID_RESPONSE)
 
-        val parsed = parseTranslationResponse(assistantText, requestIndices)
+        val parsed = parseTranslationResponse(assistantText, requestIds)
             ?: return InternalCallResult.Failure(AiErrorCode.INVALID_RESPONSE)
         return InternalCallResult.Success(parsed)
     }
@@ -359,47 +407,63 @@ class AiTranslationService @Inject constructor() {
         }.getOrDefault(emptyList())
     }
 
-    internal fun buildUserJsonPayload(items: List<AiTranslationRequestItem>): String {
-        return buildJsonObject {
-            put("lyrics", buildJsonArray {
-                for (item in items) {
-                    add(buildJsonObject {
-                        put("index", item.index)
-                        put("src", item.src)
-                    })
-                }
-            })
-        }.toString()
+    internal fun buildCompactUserPayload(items: List<AiTranslationRequestItem>): String {
+        val sb = StringBuilder(items.size * 24)
+        for (i in items.indices) {
+            if (i > 0) sb.append('\n')
+            val item = items[i]
+            val clean = item.src.replace('\n', ' ').replace('\r', ' ').trim()
+            sb.append(item.id).append('|').append(clean)
+        }
+        return sb.toString()
     }
 
     internal fun parseTranslationResponse(
         assistantText: String,
-        requestIndices: Set<Int>
+        requestIds: Set<Int>
     ): List<AiTranslationResponseItem>? {
-        val stripped = stripMarkdownFences(assistantText).trim()
+        val withoutThink = THINK_BLOCK_REGEX.replace(assistantText, "").trim()
+        val stripped = stripMarkdownFences(withoutThink).trim()
         val jsonCandidate = extractJsonObjectSlice(stripped) ?: return null
         return runCatching {
             val root = json.parseToJsonElement(jsonCandidate).jsonObject
-            val arr = (root["translated"] as? JsonArray)
-                ?: (root["translations"] as? JsonArray)
-                ?: return null
             val accepted = LinkedHashMap<Int, AiTranslationResponseItem>()
-            for (el in arr) {
-                val obj = el as? JsonObject ?: continue
-                val idx = obj["index"]?.jsonPrimitive?.intOrNull
-                    ?: obj["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-                    ?: continue
-                if (idx !in requestIndices || idx in accepted) continue
-                val rawTran = obj["tran"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["text"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["translation"]?.jsonPrimitive?.contentOrNull
-                    ?: continue
+
+            // Fallback compatibility for legacy {"translated":[{"index":0,"tran":"..."}]} format
+            val arr = (root["translated"] as? JsonArray) ?: (root["translations"] as? JsonArray)
+            if (arr != null) {
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val id = obj["index"]?.jsonPrimitive?.intOrNull
+                        ?: obj["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: obj["id"]?.jsonPrimitive?.intOrNull
+                        ?: obj["id"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: continue
+                    if (id !in requestIds || id in accepted) continue
+                    val rawTran = obj["tran"]?.jsonPrimitive?.contentOrNull
+                        ?: obj["text"]?.jsonPrimitive?.contentOrNull
+                        ?: obj["translation"]?.jsonPrimitive?.contentOrNull
+                        ?: continue
+                    val clean = sanitizeTranslationText(rawTran)
+                    if (clean.isNotEmpty()) {
+                        accepted[id] = AiTranslationResponseItem(id = id, tran = clean)
+                    }
+                }
+                return@runCatching accepted.values.sortedBy { it.id }
+            }
+
+            // Primary compact map format: {"0":"...","1":"..."}
+            val mapObj = (root["t"] as? JsonObject) ?: root
+            for ((k, v) in mapObj) {
+                val id = k.trim().toIntOrNull() ?: continue
+                if (id !in requestIds || id in accepted) continue
+                val rawTran = (v as? JsonPrimitive)?.contentOrNull ?: continue
                 val clean = sanitizeTranslationText(rawTran)
                 if (clean.isNotEmpty()) {
-                    accepted[idx] = AiTranslationResponseItem(index = idx, tran = clean)
+                    accepted[id] = AiTranslationResponseItem(id = id, tran = clean)
                 }
             }
-            accepted.values.sortedBy { it.index }
+            accepted.values.sortedBy { it.id }
         }.getOrNull()
     }
 
@@ -461,17 +525,15 @@ class AiTranslationService @Inject constructor() {
     internal fun buildSystemPrompt(
         targetLanguage: AiTargetLanguage,
         trackTitle: String,
-        trackArtist: String,
-        stylePrompt: String = DEFAULT_STYLE_PROMPT
+        trackArtist: String
     ): String {
         fun clean(s: String, fallback: String) =
             s.replace("\n", " ").replace("\r", " ").trim().ifEmpty { fallback }
 
         return CORE_PROMPT
             .replace("{target}", targetLanguage.promptName)
-            .replace("{title}", clean(trackTitle, "Unknown Track"))
-            .replace("{artist}", clean(trackArtist, "Unknown Artist"))
-            .replace("{style_prompt}", stylePrompt.trim().ifEmpty { DEFAULT_STYLE_PROMPT })
+            .replace("{title}", clean(trackTitle, "Unknown"))
+            .replace("{artist}", clean(trackArtist, "Unknown"))
     }
 
     companion object {
@@ -482,42 +544,127 @@ class AiTranslationService @Inject constructor() {
             "[\\[<]\\d{1,3}:\\d{1,2}(?:\\.\\d{1,3})?[\\]>]"
         )
 
-        /**
-         * Prompt structure and style guidelines adapted from Kifranei/lyricon (Apache-2.0).
-         */
-        const val DEFAULT_STYLE_PROMPT: String =
-            "语境迁移：贴合背景、身份和情感。\n" +
-                "隐喻转化：替换为本地惯用比喻，舍字面保意境。\n" +
-                "曲风适配：民谣克制留白，摇滚直接锋利，说唱押韵顺 flow。\n" +
-                "习惯优先：完全用目标语言习惯用语和自然语序，杜绝翻译腔。"
+        private val THINK_BLOCK_REGEX = Regex(
+            "<think>[\\s\\S]*?</think>",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val VOCAL_FILLER_TOKEN_REGEX = Regex(
+            "^(?:la+|na+|da+|ra+|ha+|ah+|oh+|oo+h?|wo+a*h?|ye+a*h?|he+y+|hm+m*|uh+|hu+h?|mm+h?|ba+|pa+|sha+|do+|tu+|yo+|woo+|lalala+|nanana+|dadada+|hahaha+)$",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val FILLER_SPLIT_REGEX = Regex("[\\s,，、.!！?？~～…—\\-·・()（）\"'♪♫]+")
 
         private val CORE_PROMPT: String = """
-你是歌词翻译引擎api。
-
-# 元数据
-目标语言："{target}"
-歌曲："{title}"
-歌手名："{artist}"
-
-# 规则
-1. 跳过(不输出)：纯目标语言行、纯数字/标点/空白、无意义衬词(如 la la la)。
-2. 仅翻译非目标语言或语言归属不明的行。
-3. 使用原 index，升序，不重复，不新增或遗漏。
-4. 译文自然流畅，不加括号注释，严格保持 index 对应。
-
-# 示例（目标语言为简体中文时）
-输入JSON：{"lyrics":[{"index":0,"src":"Hello"},{"index":1,"src":"你好"}]}
-输出JSON：{"translated":[{"index":0,"tran":"你好"}]}
-
-# 风格要求（仅用于译文措辞，不得破坏上述协议）
-```
-{style_prompt}
-```
+Translate song lyrics into {target}.
+Track: "{title}" - "{artist}"
+Input lines are "id|lyric". Output ONLY a flat JSON object {"id":"translation"}.
+Skip lines already in {target}, staff credits, or meaningless vocal fillers.
+Natural idiomatic {target}, preserve poetic mood and rhythm, no translationese, no parenthetical notes.
 """.trimIndent()
 
-        fun shouldRequestTranslation(text: String): Boolean {
-            if (text.isBlank()) return false
-            return text.any { it.isLetter() }
+        fun hasTranslatableLines(
+            parsedLyrics: ParsedLyrics,
+            targetLanguage: AiTargetLanguage
+        ): Boolean {
+            if (parsedLyrics.isEmpty) return false
+            var songHasJapaneseKana = false
+            var songHasHangul = false
+            for (line in parsedLyrics.lines) {
+                if (line.isInterlude || line.plainText.isBlank()) continue
+                val t = line.plainText.trim()
+                if (LyricCreditFilter.isCreditLine(t)) continue
+                for (ch in t) {
+                    if (CjkVariantFolder.isKana(ch)) songHasJapaneseKana = true
+                    if (isHangul(ch)) songHasHangul = true
+                }
+            }
+            return parsedLyrics.lines.any { line ->
+                !line.isInterlude &&
+                    line.translation.isNullOrBlank() &&
+                    shouldRequestTranslation(line.plainText, targetLanguage, songHasJapaneseKana, songHasHangul)
+            }
+        }
+
+        fun shouldRequestTranslation(
+            text: String,
+            targetLanguage: AiTargetLanguage? = null,
+            songHasJapaneseKana: Boolean = true,
+            songHasHangul: Boolean = false
+        ): Boolean {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return false
+            if (!trimmed.any { it.isLetter() }) return false
+            if (LyricCreditFilter.isCreditLine(trimmed)) return false
+            if (isVocalFillerLine(trimmed)) return false
+            if (targetLanguage != null && isAlreadyTargetLanguage(trimmed, targetLanguage, songHasJapaneseKana, songHasHangul)) {
+                return false
+            }
+            return true
+        }
+
+        private fun isVocalFillerLine(text: String): Boolean {
+            val tokens = FILLER_SPLIT_REGEX.split(text).filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return true
+            return tokens.all { VOCAL_FILLER_TOKEN_REGEX.matches(it) }
+        }
+
+        private fun isAlreadyTargetLanguage(
+            text: String,
+            targetLanguage: AiTargetLanguage,
+            songHasJapaneseKana: Boolean,
+            songHasHangul: Boolean
+        ): Boolean {
+            var hanCount = 0
+            var kanaCount = 0
+            var hangulCount = 0
+            var latinCount = 0
+            var otherLetterCount = 0
+
+            for (ch in text) {
+                when {
+                    CjkVariantFolder.isKana(ch) -> kanaCount++
+                    isHangul(ch) -> hangulCount++
+                    isHanIdeograph(ch) -> hanCount++
+                    ch in 'A'..'Z' || ch in 'a'..'z' -> latinCount++
+                    ch.isLetter() -> otherLetterCount++
+                }
+            }
+            val totalLetters = hanCount + kanaCount + hangulCount + latinCount + otherLetterCount
+            if (totalLetters == 0) return true
+
+            return when (targetLanguage) {
+                AiTargetLanguage.ZH_CN, AiTargetLanguage.ZH_TW -> {
+                    hanCount > 0 &&
+                        kanaCount == 0 &&
+                        hangulCount == 0 &&
+                        otherLetterCount == 0 &&
+                        !songHasJapaneseKana &&
+                        !songHasHangul &&
+                        hanCount * 2 >= totalLetters
+                }
+                AiTargetLanguage.EN -> {
+                    latinCount > 0 && hanCount == 0 && kanaCount == 0 && hangulCount == 0 && otherLetterCount == 0
+                }
+                AiTargetLanguage.JA -> {
+                    kanaCount > 0 && hangulCount == 0 && otherLetterCount == 0 && (kanaCount + hanCount) * 2 >= totalLetters
+                }
+            }
+        }
+
+        private fun isHanIdeograph(ch: Char): Boolean {
+            val code = ch.code
+            return code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF || code in 0xF900..0xFAFF
+        }
+
+        private fun isHangul(ch: Char): Boolean {
+            val code = ch.code
+            return code in 0xAC00..0xD7AF || code in 0x1100..0x11FF || code in 0x3130..0x318F
+        }
+
+        private fun normalizeDedupKey(text: String): String {
+            return text.trim().replace(Regex("\\s+"), " ")
         }
 
         /**

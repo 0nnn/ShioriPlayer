@@ -121,13 +121,10 @@
     <string name="settings_performance_lyric_embedded_first">埋め込み歌詞を優先</string>
     <string name="settings_ruby_dict_section">オンラインルビ辞書</string>
     <string name="settings_ruby_dict_enable">オンライン辞書を有効化</string>
-    <string name="settings_ruby_dict_count">%1$d 曲</string>
+    <string name="settings_ruby_dict_count">キャッシュ済み %1$d 曲</string>
     <string name="settings_ruby_dict_source">辞書ソースと API</string>
     <string name="settings_ruby_dict_repo_url">辞書リポジトリ URL</string>
     <string name="settings_ruby_dict_api_url">バックエンド API（任意）</string>
-    <string name="settings_ruby_dict_sync_now">今すぐ同期</string>
-    <string name="settings_ruby_dict_sync_ok">%1$d 曲を同期しました</string>
-    <string name="settings_ruby_dict_sync_failed">同期に失敗しました</string>
     <string name="settings_ruby_dict_clear_cache">辞書キャッシュを削除</string>
     <string name="settings_ruby_dict_cache_cleared">辞書キャッシュを削除しました</string>
     <string name="settings_ruby_dict_open_repo">GitHub で辞書を見る</string>

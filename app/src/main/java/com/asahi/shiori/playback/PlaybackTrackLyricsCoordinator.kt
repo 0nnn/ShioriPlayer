@@ -234,7 +234,7 @@ class PlaybackTrackLyricsCoordinator @Inject constructor(
             if (settings.aiAutoTranslateEnabled &&
                 settings.aiApiKey.isNotBlank() &&
                 cachedTranslations == null &&
-                hasUntranslatedLyricLines(parsedLyrics)
+                AiTranslationService.hasTranslatableLines(parsedLyrics, settings.aiTargetLanguage)
             ) {
                 launchAutoTranslate(
                     track = track,
@@ -297,15 +297,6 @@ class PlaybackTrackLyricsCoordinator @Inject constructor(
         lyricsFingerprint: String
     ): String {
         return "${buildAutoTranslateTrackPrefix(track, settings)}$lyricsFingerprint"
-    }
-
-    private fun hasUntranslatedLyricLines(lyrics: ParsedLyrics): Boolean {
-        if (lyrics.isEmpty) return false
-        return lyrics.lines.any { line ->
-            !line.isInterlude &&
-                line.translation.isNullOrBlank() &&
-                AiTranslationService.shouldRequestTranslation(line.plainText)
-        }
     }
 
     private fun launchAutoTranslate(

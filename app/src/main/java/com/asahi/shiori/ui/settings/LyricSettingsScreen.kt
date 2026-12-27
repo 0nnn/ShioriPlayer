@@ -9,11 +9,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -62,7 +60,7 @@ fun LyricSettingsScreen(
     val context = LocalContext.current
     val colors = FlamingoTheme.colors
     val settings by viewModel.settings.collectAsState()
-    val rubySyncInfo by viewModel.rubyDictSyncInfo.collectAsState()
+    val rubyCacheInfo by viewModel.rubyDictCacheInfo.collectAsState()
     val weights = LyricWeight.entries
     val currentWeightIndex = weights.indexOf(settings.lyricWeight).coerceAtLeast(0)
     var showRubySourceDialog by remember { mutableStateOf(false) }
@@ -166,8 +164,8 @@ fun LyricSettingsScreen(
         SettingsGroupSpacer()
         SettingsSectionHeader(
             text = stringResource(id = R.string.settings_ruby_dict_section),
-            valueText = if (rubySyncInfo.songCount > 0) {
-                stringResource(id = R.string.settings_ruby_dict_count, rubySyncInfo.songCount)
+            valueText = if (rubyCacheInfo.cachedSongCount > 0) {
+                stringResource(id = R.string.settings_ruby_dict_count, rubyCacheInfo.cachedSongCount)
             } else {
                 null
             }
@@ -183,31 +181,6 @@ fun LyricSettingsScreen(
                 title = stringResource(id = R.string.settings_ruby_dict_source),
                 enabled = onlineRubyActive,
                 onClick = { showRubySourceDialog = true }
-            )
-            FlamingoDivider()
-            SettingsNavigationRow(
-                title = stringResource(id = R.string.settings_ruby_dict_sync_now),
-                accentTitle = true,
-                enabled = onlineRubyActive && !rubySyncInfo.isSyncing,
-                trailing = if (rubySyncInfo.isSyncing) {
-                    {
-                        CircularProgressIndicator(
-                            color = colors.primary,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                } else null,
-                onClick = {
-                    viewModel.syncRubyDictNow(settings.rubyDictRepoUrl) { ok, count ->
-                        val msg = if (ok) {
-                            context.getString(R.string.settings_ruby_dict_sync_ok, count)
-                        } else {
-                            context.getString(R.string.settings_ruby_dict_sync_failed)
-                        }
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
             )
             FlamingoDivider()
             SettingsNavigationRow(

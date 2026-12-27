@@ -312,4 +312,32 @@ class RubyDictionaryTest {
         assertTrue(line0Rubies.any { it == RubySpan(7, 7, "こえ") })
         assertEquals(listOf(RubySpan(0, 0, "す")), applied.lines[1].rubies)
     }
+
+    @Test
+    fun hasUnannotatedKanjiSkipsFullyAnnotatedAndCreditOnlyLines() {
+        val fullyAnnotated = ParsedLyrics.fromLines(
+            listOf(
+                LyricLine(0L, 1000L, "作詞：Ayase"),
+                LyricLine(
+                    1000L,
+                    4000L,
+                    "青い空",
+                    rubies = listOf(RubySpan(0, 0, "あお"), RubySpan(2, 2, "そら"))
+                )
+            )
+        )
+        assertFalse(RubyDictMatcher.hasUnannotatedKanji(fullyAnnotated))
+
+        val partiallyAnnotated = ParsedLyrics.fromLines(
+            listOf(
+                LyricLine(
+                    1000L,
+                    4000L,
+                    "青い空",
+                    rubies = listOf(RubySpan(0, 0, "あお"))
+                )
+            )
+        )
+        assertTrue(RubyDictMatcher.hasUnannotatedKanji(partiallyAnnotated))
+    }
 }

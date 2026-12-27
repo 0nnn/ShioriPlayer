@@ -50,28 +50,46 @@ class AiTranslationServiceTest {
     }
 
     @Test
-    fun buildSystemPromptAndPayload_followsIndexAlignedJsonProtocol() {
+    fun buildSystemPromptAndCompactPayload_minimizesTokenOverhead() {
         val prompt = service.buildSystemPrompt(
             targetLanguage = AiTargetLanguage.ZH_CN,
             trackTitle = "Night Dancer",
             trackArtist = "imase"
         )
-        assertTrue(prompt.contains("目标语言：\"简体中文\""))
-        assertTrue(prompt.contains("歌曲：\"Night Dancer\""))
-        assertTrue(prompt.contains("歌手名：\"imase\""))
-        assertTrue(prompt.contains("杜绝翻译腔"))
+        assertTrue(prompt.contains("简体中文"))
+        assertTrue(prompt.contains("Night Dancer"))
+        assertTrue(prompt.contains("imase"))
 
-        val payload = service.buildUserJsonPayload(
+        val payload = service.buildCompactUserPayload(
             listOf(
-                AiTranslationRequestItem(0, "Hello"),
-                AiTranslationRequestItem(2, "青い空")
+                AiTranslationRequestItem(0, "Hello", listOf(0)),
+                AiTranslationRequestItem(1, "青い空", listOf(2, 5))
             )
         )
-        assertEquals("""{"lyrics":[{"index":0,"src":"Hello"},{"index":2,"src":"青い空"}]}""", payload)
+        assertEquals("0|Hello\n1|青い空", payload)
     }
 
     @Test
-    fun parseTranslationResponse_filtersInvalidIndicesDeduplicatesAndSortsAscending() {
+    fun parseTranslationResponse_parsesCompactMapAndStripsThinkBlocks() {
+        val response = """
+            <think>
+            translating two lines concisely
+            </think>
+            ```json
+            {"1":"蔚蓝的天空","0":"你好","99":"越界应忽略","2":"   "}
+            ```
+        """.trimIndent()
+        val parsed = service.parseTranslationResponse(response, setOf(0, 1, 2))
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.size)
+        assertEquals(0, parsed[0].id)
+        assertEquals("你好", parsed[0].tran)
+        assertEquals(1, parsed[1].id)
+        assertEquals("蔚蓝的天空", parsed[1].tran)
+    }
+
+    @Test
+    fun parseTranslationResponse_supportsLegacyTranslatedArrayFallback() {
         val fenced = """
             ```json
             {
@@ -88,15 +106,67 @@ class AiTranslationServiceTest {
         val parsed = service.parseTranslationResponse(fenced, setOf(0, 2, 3))
         assertNotNull(parsed)
         assertEquals(2, parsed!!.size)
-        assertEquals(0, parsed[0].index)
+        assertEquals(0, parsed[0].id)
         assertEquals("你好", parsed[0].tran)
-        assertEquals(2, parsed[1].index)
+        assertEquals(2, parsed[1].id)
         assertEquals("蔚蓝的天空", parsed[1].tran)
     }
 
     @Test
-    fun parseTranslationResponse_acceptsEmptyTranslatedArrayForAlreadyTargetLanguageSongs() {
-        val parsed = service.parseTranslationResponse("""{"translated":[]}""", setOf(0, 1))
+    fun collectUntranslatedCandidates_filtersCreditsFillersAndDeduplicatesRepeatedLines() {
+        val raw = """
+            [00:00.00]作词 : Ayase
+            [00:00.50]作曲 : Ayase
+            [00:01.00]编曲 : Ayase
+            [00:05.00]沈むように
+            [00:10.00]La la la, oh yeah!
+            [00:15.00]世界
+            [00:20.00]沈むように
+        """.trimIndent()
+        val parsed = LrcLyricParser.parse(raw)
+        val candidates = service.collectUntranslatedCandidates(parsed, AiTargetLanguage.ZH_CN)
+
+        assertTrue(candidates.hasAnyLyricLine)
+        // Credits and vocal fillers removed; duplicate "沈むように" merged into one request item;
+        // pure-kanji "世界" preserved because the song contains Japanese kana.
+        assertEquals(2, candidates.requestItems.size)
+        assertEquals(0, candidates.requestItems[0].id)
+        assertEquals("沈むように", candidates.requestItems[0].src)
+        assertEquals(2, candidates.requestItems[0].lineIndices.size)
+        assertEquals(1, candidates.requestItems[1].id)
+        assertEquals("世界", candidates.requestItems[1].src)
+    }
+
+    @Test
+    fun pureTargetLanguageSongAndCreditOnlyLyrics_skipApiCallsLocally() {
+        val chineseSong = LrcLyricParser.parse(
+            """
+            [00:00.00]作词：方文山
+            [00:01.00]作曲：周杰伦
+            [00:05.00]天青色等烟雨
+            [00:10.00]而我在等你
+            """.trimIndent()
+        )
+        assertFalse(AiTranslationService.hasTranslatableLines(chineseSong, AiTargetLanguage.ZH_CN))
+
+        val cfg = AiApiConfig("https://api.openai.com/v1", "sk-test", "gpt-4o-mini")
+        val res = service.translateParsedLyrics(chineseSong, "青花瓷", "周杰伦", cfg, AiTargetLanguage.ZH_CN)
+        assertTrue(res is AiParsedTranslateResult.Failure)
+        assertEquals(AiErrorCode.ALREADY_TRANSLATED, (res as AiParsedTranslateResult.Failure).code)
+
+        val englishSong = LrcLyricParser.parse(
+            """
+            [00:00.00]Lyrics: Someone
+            [00:05.00]Walking down the midnight road
+            """.trimIndent()
+        )
+        assertFalse(AiTranslationService.hasTranslatableLines(englishSong, AiTargetLanguage.EN))
+        assertTrue(AiTranslationService.hasTranslatableLines(englishSong, AiTargetLanguage.ZH_CN))
+    }
+
+    @Test
+    fun parseTranslationResponse_acceptsEmptyObjectForAlreadyTargetLanguageSongs() {
+        val parsed = service.parseTranslationResponse("{}", setOf(0, 1))
         assertNotNull(parsed)
         assertTrue(parsed!!.isEmpty())
 
@@ -120,10 +190,10 @@ class AiTranslationServiceTest {
         val firstLyricIdx = base.lines.indexOfFirst { it.plainText == "未知の生物" }
         val secondLyricIdx = base.lines.indexOfFirst { it.plainText == "全ての生物" }
 
-        val candidates = service.collectUntranslatedCandidates(base)
+        val candidates = service.collectUntranslatedCandidates(base, AiTargetLanguage.ZH_CN)
         assertTrue(candidates.hasAnyLyricLine)
         assertEquals(1, candidates.requestItems.size)
-        assertEquals(secondLyricIdx, candidates.requestItems[0].index)
+        assertEquals(listOf(secondLyricIdx), candidates.requestItems[0].lineIndices)
         assertEquals("全ての生物", candidates.requestItems[0].src)
 
         val applied = service.applyTranslationsToParsedLyrics(

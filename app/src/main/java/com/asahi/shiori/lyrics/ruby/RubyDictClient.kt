@@ -16,10 +16,17 @@ sealed interface StaticIndexFetchResult {
     data object Failed : StaticIndexFetchResult
 }
 
+sealed interface StaticSongFetchResult {
+    data object NotModified : StaticSongFetchResult
+    data class Updated(val rawRules: String, val etag: String?) : StaticSongFetchResult
+    data object Failed : StaticSongFetchResult
+}
+
 /**
- * Dual-mode HTTP client for Shiori Ruby Dictionary:
- * 1. Public GitHub static index (`{repoBaseUrl}/dist/index.min.json` + `{repoBaseUrl}/{entry.path}`) with ETag.
- * 2. Reserved centralized backend API (`POST {apiBaseUrl}/v1/ruby/match`) for future server deployment.
+ * On-demand HTTP client for Shiori Ruby Dictionary:
+ * 1. Reserved centralized backend API (`POST {apiBaseUrl}/v1/ruby/match`) for single-song lookup.
+ * 2. Public GitHub static repository (`{repoBaseUrl}/dist/index.min.json` + per-song `{repoBaseUrl}/{entry.path}`)
+ *    with ETag conditional requests so only actually played songs are fetched.
  */
 @Singleton
 class RubyDictClient @Inject constructor() {
@@ -60,10 +67,14 @@ class RubyDictClient @Inject constructor() {
         }
     }
 
-    fun fetchStaticSongRules(repoBaseUrl: String, relativePath: String): String? {
+    fun fetchStaticSongRules(
+        repoBaseUrl: String,
+        relativePath: String,
+        cachedEtag: String? = null
+    ): StaticSongFetchResult {
         val cleanBase = repoBaseUrl.trim().trimEnd('/')
         val cleanPath = relativePath.trim().trimStart('/')
-        if (cleanBase.isEmpty() || cleanPath.isEmpty()) return null
+        if (cleanBase.isEmpty() || cleanPath.isEmpty()) return StaticSongFetchResult.Failed
         val endpoint = "$cleanBase/$cleanPath"
         return try {
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -71,20 +82,29 @@ class RubyDictClient @Inject constructor() {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Accept", "text/plain")
+                if (!cachedEtag.isNullOrBlank()) {
+                    setRequestProperty("If-None-Match", cachedEtag)
+                }
             }
             try {
-                if (conn.responseCode in 200..299) {
-                    conn.inputStream.use { stream ->
-                        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+                when (conn.responseCode) {
+                    HttpURLConnection.HTTP_NOT_MODIFIED -> StaticSongFetchResult.NotModified
+                    in 200..299 -> {
+                        val body = conn.inputStream.use { stream ->
+                            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+                        }
+                        StaticSongFetchResult.Updated(
+                            rawRules = body,
+                            etag = conn.getHeaderField("ETag")
+                        )
                     }
-                } else {
-                    null
+                    else -> StaticSongFetchResult.Failed
                 }
             } finally {
                 conn.disconnect()
             }
         } catch (_: Throwable) {
-            null
+            StaticSongFetchResult.Failed
         }
     }
 

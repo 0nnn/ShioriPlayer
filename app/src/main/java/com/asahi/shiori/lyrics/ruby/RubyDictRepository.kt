@@ -5,6 +5,7 @@ import com.asahi.shiori.di.IoDispatcher
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.Track
 import com.asahi.shiori.lyrics.model.ParsedLyrics
+import com.asahi.shiori.lyrics.parser.LyricCreditFilter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,15 +15,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Local-cache repository for centralized Ruby dictionaries.
+ * On-demand local-cache repository for Ruby dictionaries.
  *
- * - Caches `index.min.json`, ETag, and per-song `.txt` rule files under `filesDir/ruby_dict_cache`.
- * - Resolves non-intrusive furigana overlays for Japanese tracks using 32-dim MinHash + metadata +
- *   local rule-hit verification without ever modifying audio files or `.lrc` files.
+ * - Never syncs on app launch; fetches rules strictly on demand when playing a Japanese track
+ *   that still has unannotated kanji.
+ * - Caches per-song `.txt` rule files and per-song ETags under `filesDir/ruby_dict_cache/songs`
+ *   so replayed tracks resolve locally and edits to one song never invalidate other songs' caches.
  */
 @Singleton
 class RubyDictRepository @Inject constructor(
@@ -37,109 +40,43 @@ class RubyDictRepository @Inject constructor(
         File(cacheRoot, "songs").apply { mkdirs() }
     }
     private val indexFile: File get() = File(cacheRoot, "index.min.json")
-    private val etagFile: File get() = File(cacheRoot, "index.etag")
-    private val metaFile: File get() = File(cacheRoot, "index.meta")
+    private val indexEtagFile: File get() = File(cacheRoot, "index.etag")
+    private val indexRepoFile: File get() = File(cacheRoot, "index.repo")
 
-    private val syncMutex = Mutex()
+    private val indexMutex = Mutex()
 
     @Volatile
     private var cachedIndex: RubyDictIndex? = null
 
     @Volatile
-    private var lastSyncMs: Long = 0L
-
-    enum class SyncOutcome {
-        UPDATED,
-        NOT_MODIFIED,
-        FAILED
-    }
+    private var cachedIndexRepoUrl: String? = null
 
     @Volatile
-    private var launchSyncAttempted: Boolean = false
+    private var lastIndexRefreshMs: Long = 0L
 
-    private val _syncInfo = MutableStateFlow(RubyDictSyncInfo())
-    val syncInfo: StateFlow<RubyDictSyncInfo> = _syncInfo.asStateFlow()
+    private val revalidatedSongIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+    private val _cacheInfo = MutableStateFlow(RubyDictCacheInfo())
+    val cacheInfo: StateFlow<RubyDictCacheInfo> = _cacheInfo.asStateFlow()
 
     suspend fun loadLocalStats() = withContext(ioDispatcher) {
-        val idx = loadDiskIndexIfNeeded()
-        _syncInfo.value = RubyDictSyncInfo(
-            songCount = idx?.songs?.size ?: 0,
-            lastSyncMs = lastSyncMs,
-            isSyncing = _syncInfo.value.isSyncing
-        )
-    }
-
-    suspend fun syncNow(repoBaseUrl: String): Boolean =
-        syncWithOutcome(repoBaseUrl) != SyncOutcome.FAILED
-
-    suspend fun syncWithOutcome(repoBaseUrl: String): SyncOutcome = withContext(ioDispatcher) {
-        syncMutex.withLock {
-            val base = repoBaseUrl.trim().ifEmpty { DEFAULT_RUBY_DICT_REPO_URL }
-            _syncInfo.value = _syncInfo.value.copy(isSyncing = true)
-            launchSyncAttempted = true
-            try {
-                val etag = etagFile.takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()
-                val res = client.fetchStaticIndex(base, etag)
-                val now = System.currentTimeMillis()
-                when (res) {
-                    is StaticIndexFetchResult.NotModified -> {
-                        val idx = loadDiskIndexIfNeeded()
-                        lastSyncMs = now
-                        writeMeta(now)
-                        _syncInfo.value = RubyDictSyncInfo(
-                            songCount = idx?.songs?.size ?: 0,
-                            lastSyncMs = now,
-                            isSyncing = false
-                        )
-                        SyncOutcome.NOT_MODIFIED
-                    }
-                    is StaticIndexFetchResult.Updated -> {
-                        val parsed = RubyDictParser.parseIndexJson(res.rawJson)
-                        if (parsed != null) {
-                            indexFile.writeText(res.rawJson, Charsets.UTF_8)
-                            if (!res.etag.isNullOrBlank()) {
-                                etagFile.writeText(res.etag, Charsets.UTF_8)
-                            }
-                            // Drop cached per-song rule files so edits to existing songs take effect immediately.
-                            runCatching { songsCacheDir.listFiles()?.forEach { it.delete() } }
-                            cachedIndex = parsed
-                            lastSyncMs = now
-                            writeMeta(now)
-                            _syncInfo.value = RubyDictSyncInfo(
-                                songCount = parsed.songs.size,
-                                lastSyncMs = now,
-                                isSyncing = false
-                            )
-                            SyncOutcome.UPDATED
-                        } else {
-                            _syncInfo.value = _syncInfo.value.copy(isSyncing = false)
-                            SyncOutcome.FAILED
-                        }
-                    }
-                    StaticIndexFetchResult.Failed -> {
-                        _syncInfo.value = _syncInfo.value.copy(isSyncing = false)
-                        SyncOutcome.FAILED
-                    }
-                }
-            } catch (_: Throwable) {
-                _syncInfo.value = _syncInfo.value.copy(isSyncing = false)
-                SyncOutcome.FAILED
-            }
-        }
+        updateCachedSongCount()
     }
 
     suspend fun clearCache() = withContext(ioDispatcher) {
-        syncMutex.withLock {
+        indexMutex.withLock {
             cachedIndex = null
-            lastSyncMs = 0L
-            launchSyncAttempted = false
+            cachedIndexRepoUrl = null
+            lastIndexRefreshMs = 0L
+            revalidatedSongIds.clear()
             runCatching {
                 indexFile.delete()
-                etagFile.delete()
-                metaFile.delete()
+                indexEtagFile.delete()
+                indexRepoFile.delete()
+                File(cacheRoot, "index.meta").delete()
                 songsCacheDir.listFiles()?.forEach { it.delete() }
             }
-            _syncInfo.value = RubyDictSyncInfo()
+            _cacheInfo.value = RubyDictCacheInfo(cachedSongCount = 0)
         }
     }
 
@@ -149,17 +86,19 @@ class RubyDictRepository @Inject constructor(
         settings: AppSettings
     ): ParsedLyrics? = withContext(ioDispatcher) {
         if (!settings.onlineRubyDictEnabled) return@withContext null
-        if (lyrics.isEmpty || !RubyDictMatcher.containsJapaneseKana(lyrics)) return@withContext null
+        if (lyrics.isEmpty) return@withContext null
+        if (!RubyDictMatcher.containsJapaneseKana(lyrics)) return@withContext null
+        if (!RubyDictMatcher.hasUnannotatedKanji(lyrics)) return@withContext null
 
         val durationSec = (track.durationMs / 1000L).toInt().takeIf { it > 0 }
         val lyricMinHash = LyricsMinHash.compute(
             lyrics.lines
-                .filterNot { it.isInterlude || com.asahi.shiori.lyrics.parser.LyricCreditFilter.isCreditLine(it.plainText) }
+                .filterNot { it.isInterlude || LyricCreditFilter.isCreditLine(it.plainText) }
                 .map { it.plainText }
         )
         val minhashHex = lyricMinHash?.let { LyricsMinHash.encodeHex(it) }
 
-        // 1. Reserved centralized backend API (when configured)
+        // 1. Reserved centralized backend API (pure single-song on-demand lookup when configured)
         val apiUrl = settings.rubyDictApiUrl.trim()
         if (apiUrl.isNotEmpty()) {
             val apiResp = client.queryBackendApi(
@@ -172,60 +111,141 @@ class RubyDictRepository @Inject constructor(
                 )
             )
             if (apiResp != null) {
-                saveSongRulesToDisk(apiResp.songId, apiResp.rules.joinToString("\n"))
+                saveSongRulesToDisk(apiResp.songId, apiResp.rules.joinToString("\n"), etag = null)
                 val overlaid = RubyDictMatcher.applyRulesWithVerification(lyrics, apiResp.rules)
                 if (overlaid != null) return@withContext overlaid
             }
         }
 
-        // 2. Public GitHub static index (synced on every app launch + ETag cached)
+        // 2. Public GitHub static repository: lazy lookup + single-song on-demand fetch with per-song ETag
         val repoBase = settings.rubyDictRepoUrl.trim().ifEmpty { DEFAULT_RUBY_DICT_REPO_URL }
-        var index = loadDiskIndexIfNeeded()
-        val now = System.currentTimeMillis()
-        if (!launchSyncAttempted || index == null || (now - lastSyncMs) > AUTO_SYNC_INTERVAL_MS) {
-            syncWithOutcome(repoBase)
-            index = cachedIndex ?: loadDiskIndexIfNeeded()
-        }
-        val activeIndex = index ?: return@withContext null
-
-        val match = RubyDictMatcher.findBestCandidate(
-            index = activeIndex,
+        val match = findMatchOnDemand(
+            repoBase = repoBase,
             title = track.title,
             artist = track.artist,
             durationSec = durationSec,
             lyricMinHash = lyricMinHash
         ) ?: return@withContext null
 
-        val rawRules = loadSongRulesFromDisk(match.id) ?: run {
-            val fetched = client.fetchStaticSongRules(repoBase, match.path) ?: return@withContext null
-            saveSongRulesToDisk(match.id, fetched)
-            fetched
-        }
+        val rawRules = fetchOrLoadSongRules(repoBase, match) ?: return@withContext null
         val rules = RubyDictParser.parseRuleLines(rawRules)
         if (rules.isEmpty()) return@withContext null
         RubyDictMatcher.applyRulesWithVerification(lyrics, rules)
     }
 
-    private fun loadDiskIndexIfNeeded(): RubyDictIndex? {
-        cachedIndex?.let { return it }
-        if (metaFile.exists()) {
-            lastSyncMs = metaFile.readText(Charsets.UTF_8).trim().toLongOrNull() ?: 0L
+    private suspend fun findMatchOnDemand(
+        repoBase: String,
+        title: String,
+        artist: String,
+        durationSec: Int?,
+        lyricMinHash: IntArray?
+    ): RubyDictIndexEntry? {
+        var index = loadDiskIndexIfMatchesRepo(repoBase)
+        if (index == null) {
+            index = refreshLookupIndex(repoBase)
+        }
+        val firstMatch = index?.let {
+            RubyDictMatcher.findBestCandidate(it, title, artist, durationSec, lyricMinHash)
+        }
+        if (firstMatch != null) return firstMatch
+
+        // Cache miss on this song: refresh the directory at most once per cooldown window
+        val now = System.currentTimeMillis()
+        if ((now - lastIndexRefreshMs) >= INDEX_MISS_COOLDOWN_MS) {
+            val refreshed = refreshLookupIndex(repoBase)
+            if (refreshed != null && refreshed !== index) {
+                return RubyDictMatcher.findBestCandidate(refreshed, title, artist, durationSec, lyricMinHash)
+            }
+        }
+        return null
+    }
+
+    private suspend fun refreshLookupIndex(repoBase: String): RubyDictIndex? = indexMutex.withLock {
+        val now = System.currentTimeMillis()
+        val existing = loadDiskIndexIfMatchesRepo(repoBase)
+        if (existing != null && (now - lastIndexRefreshMs) < INDEX_MISS_COOLDOWN_MS) {
+            return@withLock existing
+        }
+        val etag = if (existing != null && indexEtagFile.exists()) {
+            runCatching { indexEtagFile.readText(Charsets.UTF_8).trim() }.getOrNull()
+        } else {
+            null
+        }
+        lastIndexRefreshMs = now
+        when (val res = client.fetchStaticIndex(repoBase, etag)) {
+            is StaticIndexFetchResult.NotModified -> existing
+            is StaticIndexFetchResult.Updated -> {
+                val parsed = RubyDictParser.parseIndexJson(res.rawJson)
+                if (parsed != null) {
+                    runCatching {
+                        indexFile.writeText(res.rawJson, Charsets.UTF_8)
+                        indexRepoFile.writeText(repoBase, Charsets.UTF_8)
+                        if (!res.etag.isNullOrBlank()) {
+                            indexEtagFile.writeText(res.etag, Charsets.UTF_8)
+                        } else {
+                            indexEtagFile.delete()
+                        }
+                    }
+                    cachedIndex = parsed
+                    cachedIndexRepoUrl = repoBase
+                    parsed
+                } else {
+                    existing
+                }
+            }
+            StaticIndexFetchResult.Failed -> existing
+        }
+    }
+
+    private fun fetchOrLoadSongRules(repoBase: String, entry: RubyDictIndexEntry): String? {
+        val cached = loadSongRulesFromDisk(entry.id)
+        if (cached != null && entry.id in revalidatedSongIds) {
+            return cached
+        }
+        val cachedEtag = if (cached != null) loadSongEtagFromDisk(entry.id) else null
+        return when (val res = client.fetchStaticSongRules(repoBase, entry.path, cachedEtag)) {
+            is StaticSongFetchResult.NotModified -> {
+                revalidatedSongIds.add(entry.id)
+                cached
+            }
+            is StaticSongFetchResult.Updated -> {
+                saveSongRulesToDisk(entry.id, res.rawRules, res.etag)
+                revalidatedSongIds.add(entry.id)
+                res.rawRules
+            }
+            StaticSongFetchResult.Failed -> cached
+        }
+    }
+
+    private fun loadDiskIndexIfMatchesRepo(repoBase: String): RubyDictIndex? {
+        if (cachedIndex != null && cachedIndexRepoUrl == repoBase) {
+            return cachedIndex
         }
         if (!indexFile.exists()) return null
+        val savedRepo = runCatching {
+            indexRepoFile.takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()
+        }.getOrNull()
+        if (!savedRepo.isNullOrEmpty() && savedRepo != repoBase) {
+            return null
+        }
         val parsed = runCatching {
             RubyDictParser.parseIndexJson(indexFile.readText(Charsets.UTF_8))
         }.getOrNull()
-        cachedIndex = parsed
+        if (parsed != null) {
+            cachedIndex = parsed
+            cachedIndexRepoUrl = repoBase
+        }
         return parsed
-    }
-
-    private fun writeMeta(timestampMs: Long) {
-        runCatching { metaFile.writeText(timestampMs.toString(), Charsets.UTF_8) }
     }
 
     private fun songCacheFile(songId: String): File {
         val safe = songId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(songsCacheDir, "$safe.txt")
+    }
+
+    private fun songEtagFile(songId: String): File {
+        val safe = songId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return File(songsCacheDir, "$safe.etag")
     }
 
     private fun loadSongRulesFromDisk(songId: String): String? {
@@ -234,11 +254,33 @@ class RubyDictRepository @Inject constructor(
         return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
     }
 
-    private fun saveSongRulesToDisk(songId: String, raw: String) {
-        runCatching { songCacheFile(songId).writeText(raw, Charsets.UTF_8) }
+    private fun loadSongEtagFromDisk(songId: String): String? {
+        val file = songEtagFile(songId)
+        if (!file.exists()) return null
+        return runCatching { file.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } }.getOrNull()
+    }
+
+    private fun saveSongRulesToDisk(songId: String, raw: String, etag: String?) {
+        runCatching {
+            songCacheFile(songId).writeText(raw, Charsets.UTF_8)
+            val ef = songEtagFile(songId)
+            if (!etag.isNullOrBlank()) {
+                ef.writeText(etag, Charsets.UTF_8)
+            } else {
+                ef.delete()
+            }
+        }
+        updateCachedSongCount()
+    }
+
+    private fun updateCachedSongCount() {
+        val count = runCatching {
+            songsCacheDir.listFiles { _, name -> name.endsWith(".txt") }?.size ?: 0
+        }.getOrDefault(0)
+        _cacheInfo.value = RubyDictCacheInfo(cachedSongCount = count)
     }
 
     private companion object {
-        const val AUTO_SYNC_INTERVAL_MS = 12L * 60L * 60L * 1000L
+        const val INDEX_MISS_COOLDOWN_MS = 10L * 60L * 1000L
     }
 }

@@ -19,8 +19,8 @@ import com.asahi.shiori.lyrics.ai.AiConnectionTestResult
 import com.asahi.shiori.lyrics.ai.AiTranslationCache
 import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.ruby.DEFAULT_RUBY_DICT_REPO_URL
+import com.asahi.shiori.lyrics.ruby.RubyDictCacheInfo
 import com.asahi.shiori.lyrics.ruby.RubyDictRepository
-import com.asahi.shiori.lyrics.ruby.RubyDictSyncInfo
 import com.asahi.shiori.playback.PlaybackController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -45,7 +45,7 @@ class SettingsViewModel @Inject constructor(
     val folders: StateFlow<List<Folder>> = musicRepository.folders
     val isScanning: StateFlow<Boolean> = musicRepository.isScanning
     val lyriconConnected: StateFlow<Boolean> = playbackController.lyriconConnected
-    val rubyDictSyncInfo: StateFlow<RubyDictSyncInfo> = rubyDictRepository.syncInfo
+    val rubyDictCacheInfo: StateFlow<RubyDictCacheInfo> = rubyDictRepository.cacheInfo
 
     init {
         viewModelScope.launch { rubyDictRepository.loadLocalStats() }
@@ -112,17 +112,6 @@ class SettingsViewModel @Inject constructor(
     }
     fun setRubyDictApiUrl(v: String) {
         viewModelScope.launch { settingsRepository.setRubyDictApiUrl(v.trim()) }
-    }
-    fun syncRubyDictNow(repoUrl: String, onResult: (Boolean, Int) -> Unit) {
-        viewModelScope.launch {
-            val cleanRepo = repoUrl.trim().ifEmpty { DEFAULT_RUBY_DICT_REPO_URL }
-            settingsRepository.setRubyDictRepoUrl(cleanRepo)
-            val ok = rubyDictRepository.syncNow(cleanRepo)
-            if (ok) {
-                playbackController.reloadCurrentLyrics()
-            }
-            onResult(ok, rubyDictRepository.syncInfo.value.songCount)
-        }
     }
     fun clearRubyDictCache(onCleared: () -> Unit) {
         viewModelScope.launch {
