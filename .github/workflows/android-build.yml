@@ -1,26 +1,182 @@
-name: Android CI
+name: Android Build
 
 on:
+  push:
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
   workflow_dispatch:
     inputs:
+      build_type:
+        description: "APK build variant"
+        type: choice
+        default: release
+        options:
+          - release
+          - debug
+          - both
       run_tests:
         description: "Run unit tests before assembling APK"
         type: boolean
         default: true
+      release_tag:
+        description: "Optional tag (e.g. v1.1.0) to upload the signed Release APK to"
+        type: string
+        required: false
+        default: ""
 
 concurrency:
-  group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
 
 jobs:
-  build_and_test:
-    name: Test & Build Debug APK
+  build_release:
+    name: Build Release APK
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'release' || inputs.build_type == 'both' }}
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read app version metadata
+        id: meta
+        run: |
+          VERSION_NAME=$(grep -E '^\s*versionName\s+"[^"]+"' app/build.gradle | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E '^\s*versionCode\s+[0-9]+' app/build.gradle | head -n 1 | sed -E 's/.*versionCode[[:space:]]+([0-9]+).*/\1/')
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VERSION_NAME} (versionCode ${VERSION_CODE})"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Run unit tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: ./gradlew :app:testDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace
+
+      - name: Upload unit test report on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Decode release keystore from Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.SHIORI_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            KS_FILE="${RUNNER_TEMP}/shiori-release.jks"
+            printf "%s" "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+            echo "SHIORI_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
+            echo "Release keystore configured."
+          elif [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "::error::SHIORI_KEYSTORE_BASE64 secret is missing; refusing to sign release with ephemeral debug key."
+            exit 1
+          else
+            echo "No release keystore available in PR context; falling back to debug signing."
+          fi
+
+      - name: Assemble Release APK
+        env:
+          SHIORI_KEYSTORE_PASSWORD: ${{ secrets.SHIORI_KEYSTORE_PASSWORD }}
+          SHIORI_KEY_ALIAS: ${{ secrets.SHIORI_KEY_ALIAS }}
+          SHIORI_KEY_PASSWORD: ${{ secrets.SHIORI_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace
+
+      - name: Shred temporary release keystore
+        if: always()
+        run: |
+          if [ -n "${SHIORI_KEYSTORE_PATH:-}" ] && [ -f "$SHIORI_KEYSTORE_PATH" ]; then
+            shred -u "$SHIORI_KEYSTORE_PATH" 2>/dev/null || rm -f "$SHIORI_KEYSTORE_PATH"
+          fi
+
+      - name: Verify 16 KB page-size alignment
+        run: |
+          python3 - <<'PY'
+          import os, struct, subprocess, tempfile, zipfile, glob
+
+          apks = glob.glob("app/build/outputs/apk/release/*.apk")
+          assert apks, "No release APK found"
+          apk_path = apks[0]
+          print(f"Checking 16 KB alignment for {apk_path}")
+
+          errors = []
+          with zipfile.ZipFile(apk_path, "r") as zf, open(apk_path, "rb") as raw:
+              so_infos = [
+                  i for i in zf.infolist()
+                  if (i.filename.startswith("lib/arm64-v8a/") or i.filename.startswith("lib/x86_64/"))
+                  and i.filename.endswith(".so")
+              ]
+              assert so_infos, "No 64-bit .so files found in APK"
+              for info in so_infos:
+                  if info.compress_type != zipfile.ZIP_STORED:
+                      errors.append(f"{info.filename}: compressed (compress_type={info.compress_type}), must be uncompressed for 16 KB")
+                  raw.seek(info.header_offset)
+                  sig, _, _, _, _, _, _, _, _, fname_len, extra_len = struct.unpack("<IHHHHHIIIHH", raw.read(30))
+                  assert sig == 0x04034B50
+                  data_offset = info.header_offset + 30 + fname_len + extra_len
+                  if data_offset % 16384 != 0:
+                      errors.append(f"{info.filename}: ZIP data offset {data_offset} is not 16 KB aligned (mod={data_offset % 16384})")
+
+                  with tempfile.NamedTemporaryFile(suffix=".so", delete=False) as tf:
+                      tf.write(zf.read(info.filename))
+                      tmp = tf.name
+                  try:
+                      out = subprocess.check_output(["readelf", "-lW", tmp], text=True)
+                      aligns = [int(line.split()[-1], 16) for line in out.splitlines() if line.strip().startswith("LOAD")]
+                      print(f"  {info.filename}: zip_offset=0x{data_offset:x} (16KB_ok={data_offset % 16384 == 0}), LOAD_aligns={[hex(a) for a in aligns]}")
+                      if not aligns or any(a < 16384 for a in aligns):
+                          errors.append(f"{info.filename}: ELF LOAD alignment {[hex(a) for a in aligns]} < 0x4000")
+                  finally:
+                      os.unlink(tmp)
+
+          if errors:
+              print("16 KB ALIGNMENT CHECK FAILED:")
+              for e in errors:
+                  print(" -", e)
+              raise SystemExit(1)
+          print(f"16 KB ALIGNMENT CHECK PASSED ({len(so_infos)} 64-bit libraries verified).")
+          PY
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: shiori-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  build_debug:
+    name: Build Debug APK
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_type == 'debug' || inputs.build_type == 'both') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -46,7 +202,7 @@ jobs:
           fi
 
       - name: Run unit tests
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        if: ${{ inputs.run_tests && inputs.build_type == 'debug' }}
         run: ./gradlew :app:testDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Assemble Debug APK
@@ -59,3 +215,40 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish Release APK
+    needs: build_release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: shiori-release-apk
+          path: release-apk
+
+      - name: Upload or Create Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          APK_FILE=$(ls release-apk/*.apk | head -n 1)
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+          else
+            gh release create "$TAG" "$APK_FILE" \
+              --target "$GITHUB_SHA" \
+              --title "Shiori ${TAG}" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi
