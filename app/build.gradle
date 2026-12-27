@@ -1,0 +1,175 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.hilt)
+}
+
+android {
+    namespace 'com.asahi.shiori'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.asahi.shiori"
+        minSdk 27
+        targetSdk 36
+        // Keep alpha internal versionCode fixed so same-key alpha builds can overwrite or downgrade freely;
+        // increment versionCode only when promoting to a new beta/stable milestone.
+        versionCode 39
+        versionName "1.1.0"
+
+        resourceConfigurations += ["en", "zh-rCN", "zh-rTW", "ja"]
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("SHIORI_KEYSTORE_PATH")
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("SHIORI_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("SHIORI_KEY_ALIAS")
+                keyPassword System.getenv("SHIORI_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            ndk {
+                abiFilters "arm64-v8a", "x86_64"
+            }
+        }
+        release {
+            ndk {
+                abiFilters "arm64-v8a"
+            }
+            def hasReleaseSigning = signingConfigs.release.storeFile != null && signingConfigs.release.storeFile.exists()
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            applicationVariants.all { variant ->
+                variant.outputs.all {
+                    def appName = "Shiori"
+                    def versionName = variant.versionName
+                    def date = new Date().format('yyMMddHHmm')
+                    outputFileName = "${appName}_${versionName}_${date}.apk"
+                }
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    buildFeatures {
+        compose true
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ["libs"]
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
+        }
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+
+    composeCompiler {
+        stabilityConfigurationFile = file "${project.rootDir}/stability_config.conf"
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+configurations.all {
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-android-extensions-runtime'
+    resolutionStrategy {
+        force libs.kotlin.metadata.jvm
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ["*.*"], dir: "libs")
+    implementation project(":overscroll_core")
+
+    // Core & Lifecycle
+    implementation libs.androidx.core.ktx
+    implementation libs.androidx.core.splashscreen
+    implementation libs.androidx.profileinstaller
+    implementation libs.androidx.activity.compose
+    implementation libs.androidx.lifecycle.runtime.ktx
+    implementation libs.androidx.lifecycle.runtime.compose
+    implementation libs.androidx.lifecycle.viewmodel.compose
+
+    // Compose BOM
+    implementation platform(libs.androidx.compose.bom)
+    implementation libs.androidx.compose.ui
+    implementation libs.androidx.compose.ui.graphics
+    implementation libs.androidx.compose.ui.tooling.preview
+    implementation libs.androidx.compose.foundation
+    implementation libs.androidx.compose.animation
+    implementation libs.androidx.compose.material3
+    implementation libs.androidx.compose.material.icons.core
+    debugImplementation libs.androidx.compose.ui.tooling
+    debugImplementation libs.androidx.compose.ui.test.manifest
+
+    // Navigation & Serialization
+    implementation libs.androidx.navigation.compose
+    implementation libs.kotlinx.serialization.json
+
+    // Hilt DI
+    implementation libs.hilt.android
+    ksp libs.hilt.compiler
+    ksp libs.kotlin.metadata.jvm
+    implementation libs.androidx.hilt.navigation.compose
+
+    // Room Database
+    implementation libs.androidx.room.runtime
+    implementation libs.androidx.room.ktx
+    ksp libs.androidx.room.compiler
+
+    // Preferences DataStore
+    implementation libs.androidx.datastore.preferences
+
+    // Media3 + 16 KB aligned audio-only FFmpeg decoder
+    implementation libs.androidx.media3.session
+    implementation libs.androidx.media3.exoplayer
+    implementation libs.jellyfin.media3.ffmpeg
+
+    // Images, Blur, Lyrics, TagLib, Pinyin
+    implementation libs.coil.compose
+    implementation libs.haze
+    implementation libs.haze.materials
+    implementation libs.lyricon.provider
+    implementation libs.taglib
+    implementation libs.tinypinyin
+
+    // Testing
+    testImplementation libs.junit
+    androidTestImplementation libs.androidx.test.ext.junit
+    androidTestImplementation libs.androidx.test.espresso.core
+    androidTestImplementation platform(libs.androidx.compose.bom)
+    androidTestImplementation libs.androidx.compose.ui.test.junit4
+}

@@ -1,0 +1,39 @@
+# Shiori Baseline Profile (ART AOT pre-compilation via ProfileInstaller)
+# Covers cold start, library browsing, audio playback, lyric parsing/ruby overlay,
+# Now Playing portrait/landscape/vertical CJK rendering, and overscroll physics.
+
+HSPLcom/asahi/shiori/ShioriApplication;->**(**)**
+HSPLcom/asahi/shiori/MainActivity;->**(**)**
+Lcom/asahi/shiori/ShioriApplication;
+Lcom/asahi/shiori/MainActivity;
+
+# Data & Settings hot path
+HSPLcom/asahi/shiori/data/datastore/**;->**(**)**
+HSPLcom/asahi/shiori/data/local/**;->**(**)**
+HSPLcom/asahi/shiori/data/repository/**;->**(**)**
+HSPLcom/asahi/shiori/domain/model/**;->**(**)**
+
+# Playback & Audio DSP pipeline
+HSPLcom/asahi/shiori/playback/**;->**(**)**
+Lcom/asahi/shiori/playback/**;
+
+# Lyrics parsing, Furigana context anchors, and centralized Ruby Dictionary
+HSPLcom/asahi/shiori/lyrics/model/**;->**(**)**
+HSPLcom/asahi/shiori/lyrics/parser/**;->**(**)**
+HSPLcom/asahi/shiori/lyrics/repository/**;->**(**)**
+HSPLcom/asahi/shiori/lyrics/ruby/**;->**(**)**
+
+# App shell, theme, navigation, shared components, and Home/Library lists
+HSPLcom/asahi/shiori/ui/app/**;->**(**)**
+HSPLcom/asahi/shiori/ui/theme/**;->**(**)**
+HSPLcom/asahi/shiori/ui/navigation/**;->**(**)**
+HSPLcom/asahi/shiori/ui/components/**;->**(**)**
+HSPLcom/asahi/shiori/ui/home/**;->**(**)**
+HSPLcom/asahi/shiori/ui/library/**;->**(**)**
+
+# Now Playing, vertical CJK lyrics, rotation morph, sleep timer, and GPU shaders
+HSPLcom/asahi/shiori/ui/nowplaying/**;->**(**)**
+HSPLcom/asahi/shiori/ui/lyrics/**;->**(**)**
+
+# Overscroll spring physics
+HSPLcom/cormor/overscroll/core/**;->**(**)**

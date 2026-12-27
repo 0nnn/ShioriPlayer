@@ -1,0 +1,34 @@
+# Shiori Startup Profile (R8 DEX layout optimization)
+# Packs cold-start critical classes contiguously into the primary classes.dex.
+# Exact JVM class descriptors only (no wildcards).
+
+Lcom/asahi/shiori/ShioriApplication;
+Lcom/asahi/shiori/MainActivity;
+Lcom/asahi/shiori/data/datastore/SettingsDataStore;
+Lcom/asahi/shiori/data/local/ShioriDatabase;
+Lcom/asahi/shiori/data/local/entity/TrackEntity;
+Lcom/asahi/shiori/data/repository/SettingsRepository;
+Lcom/asahi/shiori/data/repository/MusicRepository;
+Lcom/asahi/shiori/data/repository/HistoryRepository;
+Lcom/asahi/shiori/data/repository/PlaylistRepository;
+Lcom/asahi/shiori/domain/model/AppSettings;
+Lcom/asahi/shiori/domain/model/Track;
+Lcom/asahi/shiori/playback/PlaybackController;
+Lcom/asahi/shiori/playback/PlaybackState;
+Lcom/asahi/shiori/playback/PlaybackService;
+Lcom/asahi/shiori/playback/PlaybackTrackLyricsCoordinator;
+Lcom/asahi/shiori/ui/app/AdaptiveRefreshRateController;
+Lcom/asahi/shiori/ui/app/FlamingoAppKt;
+Lcom/asahi/shiori/ui/app/MainAppViewModel;
+Lcom/asahi/shiori/ui/app/MiniPlayerBarKt;
+Lcom/asahi/shiori/ui/app/NowPlayingSheetKt;
+Lcom/asahi/shiori/ui/components/FlamingoBottomBarKt;
+Lcom/asahi/shiori/ui/components/FlamingoCoverImageKt;
+Lcom/asahi/shiori/ui/components/ShioriIcons;
+Lcom/asahi/shiori/ui/components/TrackListItemKt;
+Lcom/asahi/shiori/ui/home/HomeScreenKt;
+Lcom/asahi/shiori/ui/home/HomeViewModel;
+Lcom/asahi/shiori/ui/navigation/FlamingoNavHostKt;
+Lcom/asahi/shiori/ui/theme/AdaptiveLayoutKt;
+Lcom/asahi/shiori/ui/theme/FlamingoColorsKt;
+Lcom/asahi/shiori/ui/theme/FlamingoThemeKt;
