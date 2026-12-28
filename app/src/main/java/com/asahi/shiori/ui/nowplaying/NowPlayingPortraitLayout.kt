@@ -83,6 +83,7 @@ internal fun NowPlayingPortraitLayout(
     bottomFadeProgress: Float,
     lyricPageAlpha: Float,
     subPageBackProgress: Float,
+    subPageBackDirection: Float = 1f,
     onMarkInteraction: () -> Unit,
     onTouchLastInteraction: () -> Unit,
     onLyricUserScrollingChanged: (Boolean) -> Unit,
@@ -182,9 +183,10 @@ internal fun NowPlayingPortraitLayout(
                     .graphicsLayer {
                         val subFade = (1f - subPageBackProgress * 0.45f).coerceIn(0f, 1f)
                         alpha = lyricPageAlpha * subFade * (coverMorphState?.contentRevealAlpha ?: 1f)
-                        val subScale = 1f - subPageBackProgress * 0.04f
+                        val subScale = 1f - subPageBackProgress * 0.06f
                         scaleX = subScale
                         scaleY = subScale
+                        translationX = subPageBackDirection * subPageBackProgress * 18.dp.toPx()
                         compositingStrategy = CompositingStrategy.Offscreen
                     }
                     .drawWithContent {
@@ -260,10 +262,11 @@ internal fun NowPlayingPortraitLayout(
                         .fillMaxSize()
                         .graphicsLayer {
                             if (currentPage != NowPlayingPage.ALBUM && subPageBackProgress > 0f) {
-                                val s = 1f - subPageBackProgress * 0.04f
+                                val s = 1f - subPageBackProgress * 0.06f
                                 scaleX = s
                                 scaleY = s
-                                alpha = 1f - subPageBackProgress * 0.35f
+                                translationX = subPageBackDirection * subPageBackProgress * 18.dp.toPx()
+                                alpha = 1f - subPageBackProgress * 0.42f
                             }
                         }
                 ) { page ->

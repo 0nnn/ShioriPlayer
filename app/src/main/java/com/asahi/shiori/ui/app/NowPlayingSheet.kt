@@ -490,11 +490,15 @@ fun NowPlayingSheet(
                 PredictiveBackHandler(enabled = true) { progressFlow ->
                     try {
                         progressFlow.collect { event ->
+                            val rawP = event.progress.coerceIn(0f, 1f)
+                            val curvedP = 1f - (1f - rawP) * (1f - rawP)
                             val direction = if (event.swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-                            expandProgress.snapTo((1f - event.progress * 0.28f).coerceIn(0.70f, 1f))
-                            predictiveShiftXPx.snapTo(direction * event.progress * predictiveMaxShiftXPx)
+                            expandProgress.snapTo((1f - curvedP * 0.28f).coerceIn(0.70f, 1f))
+                            predictiveShiftXPx.snapTo(direction * curvedP * predictiveMaxShiftXPx)
                         }
-                        predictiveShiftXPx.snapTo(0f)
+                        scope.launch {
+                            predictiveShiftXPx.animateTo(0f, sheetSpring)
+                        }
                         animateCollapse()
                     } catch (_: CancellationException) {
                         scope.launch {

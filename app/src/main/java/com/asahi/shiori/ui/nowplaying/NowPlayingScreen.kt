@@ -1,12 +1,15 @@
 package com.asahi.shiori.ui.nowplaying
 
 import android.os.Build
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +29,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,6 +57,7 @@ import com.asahi.shiori.ui.lyrics.LyricStyleConfig
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 enum class NowPlayingPage {
@@ -97,7 +102,11 @@ fun NowPlayingScreen(
     var isVocalSliderExpanded by remember { mutableStateOf(false) }
     var isLyricUserScrolling by remember { mutableStateOf(false) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var subPageBackProgress by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val backCancelSpring = remember { spring<Float>(dampingRatio = 0.82f, stiffness = 420f) }
+    val subPageBackAnim = remember { Animatable(0f) }
+    var subPageBackDirection by remember { mutableFloatStateOf(1f) }
+    val landscapeQueueBackAnim = remember { Animatable(0f) }
 
     LaunchedEffect(isVisible) {
         if (!isVisible) {
@@ -105,7 +114,8 @@ fun NowPlayingScreen(
             suppressMoreBackdropBlur = false
             isLandscapeQueueOpen = false
             isVocalSliderExpanded = false
-            subPageBackProgress = 0f
+            subPageBackAnim.snapTo(0f)
+            landscapeQueueBackAnim.snapTo(0f)
             if (settings.vocalSeparationActive) {
                 viewModel.setVocalActive(false)
             }
@@ -161,25 +171,37 @@ fun NowPlayingScreen(
         PredictiveBackHandler(enabled = true) { progressFlow ->
             try {
                 progressFlow.collect { event ->
-                    subPageBackProgress = event.progress.coerceIn(0f, 1f)
+                    val rawP = event.progress.coerceIn(0f, 1f)
+                    val curvedP = 1f - (1f - rawP) * (1f - rawP)
+                    subPageBackDirection = if (event.swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+                    subPageBackAnim.snapTo(curvedP)
                 }
-                subPageBackProgress = 0f
+                subPageBackAnim.snapTo(0f)
                 currentPage = NowPlayingPage.ALBUM
                 markInteraction()
             } catch (_: CancellationException) {
-                subPageBackProgress = 0f
+                scope.launch {
+                    subPageBackAnim.animateTo(0f, backCancelSpring)
+                }
             }
         }
     }
 
-    // In pure gesture landscape mode, Back closes the left-pane queue first before dismissing NowPlaying
+    // In pure gesture landscape mode, Back scrubs the left-pane queue closed before dismissing NowPlaying
     if (isVisible && !showMoreSheet && isPureLandscape && isLandscapeQueueOpen) {
         PredictiveBackHandler(enabled = true) { progressFlow ->
             try {
-                progressFlow.collect { _ -> }
+                progressFlow.collect { event ->
+                    val rawP = event.progress.coerceIn(0f, 1f)
+                    val curvedP = 1f - (1f - rawP) * (1f - rawP)
+                    landscapeQueueBackAnim.snapTo(curvedP)
+                }
                 isLandscapeQueueOpen = false
+                landscapeQueueBackAnim.snapTo(0f)
             } catch (_: CancellationException) {
-                // Keep queue open on canceled gesture
+                scope.launch {
+                    landscapeQueueBackAnim.animateTo(0f, backCancelSpring)
+                }
             }
         }
     }
@@ -346,6 +368,7 @@ fun NowPlayingScreen(
                                 isPhoneImmersive = isPhoneImmersive,
                                 isQueueOpen = isLandscapeQueueOpen,
                                 onQueueOpenChange = { isLandscapeQueueOpen = it },
+                                queueBackProgress = landscapeQueueBackAnim.value,
                                 queue = playbackState.queue,
                                 playOrderIndices = playbackState.playOrderIndices,
                                 currentIndex = playbackState.currentIndex,
@@ -433,11 +456,13 @@ fun NowPlayingScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        if (effectivePage != NowPlayingPage.ALBUM && subPageBackProgress > 0f) {
-                                            val s = 1f - subPageBackProgress * 0.04f
+                                        val backP = subPageBackAnim.value
+                                        if (effectivePage != NowPlayingPage.ALBUM && backP > 0f) {
+                                            val s = 1f - backP * 0.06f
                                             scaleX = s
                                             scaleY = s
-                                            alpha = 1f - subPageBackProgress * 0.35f
+                                            translationX = subPageBackDirection * backP * 18.dp.toPx()
+                                            alpha = 1f - backP * 0.42f
                                         }
                                     }
                             )
@@ -463,7 +488,8 @@ fun NowPlayingScreen(
                         onShowLyricControlsChange = { showLyricControls = it },
                         bottomFadeProgress = bottomFadeProgress,
                         lyricPageAlpha = lyricPageAlpha,
-                        subPageBackProgress = subPageBackProgress,
+                        subPageBackProgress = subPageBackAnim.value,
+                        subPageBackDirection = subPageBackDirection,
                         onMarkInteraction = ::markInteraction,
                         onTouchLastInteraction = { lastInteractionMs = System.currentTimeMillis() },
                         onLyricUserScrollingChanged = { isLyricUserScrolling = it },

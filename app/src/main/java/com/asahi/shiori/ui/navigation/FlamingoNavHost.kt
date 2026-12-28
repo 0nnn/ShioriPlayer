@@ -4,6 +4,8 @@ import androidx.compose.animation.core.EaseOutQuart
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.pager.HorizontalPager
@@ -14,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
@@ -82,11 +85,18 @@ fun FlamingoNavHost(
                 fadeOut(tween(340, easing = EaseOutQuart), targetAlpha = 0.78f)
         },
         popEnterTransition = {
-            slideInHorizontally(tween(340, easing = EaseOutQuart)) { -it / 3 } +
-                fadeIn(tween(340, easing = EaseOutQuart), initialAlpha = 0.78f)
+            scaleIn(
+                animationSpec = tween(320, easing = EaseOutQuart),
+                initialScale = 0.94f,
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+            ) + fadeIn(tween(260, easing = EaseOutQuart), initialAlpha = 0.72f)
         },
         popExitTransition = {
-            slideOutHorizontally(tween(340, easing = EaseOutQuart)) { it }
+            scaleOut(
+                animationSpec = tween(300, easing = EaseOutQuart),
+                targetScale = 0.88f,
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+            ) + fadeOut(tween(240, easing = EaseOutQuart))
         }
     ) {
         composable<AppDestination.HomeRoot> {

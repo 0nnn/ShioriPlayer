@@ -89,6 +89,7 @@ internal fun LandscapeVerticalLeftPane(
     isPlaying: Boolean,
     isQueueOpen: Boolean,
     onQueueOpenChange: (Boolean) -> Unit,
+    queueBackProgress: Float = 0f,
     queue: List<Track>,
     playOrderIndices: List<Int>,
     currentIndex: Int,
@@ -129,9 +130,19 @@ internal fun LandscapeVerticalLeftPane(
 
     val queueRevealAnim = remember { Animatable(if (isQueueOpen) 1f else 0f) }
     var isDraggingQueue by remember { mutableStateOf(false) }
+    var lastBackScrub by remember { mutableStateOf(0f) }
+    if (queueBackProgress > 0.001f) {
+        lastBackScrub = queueBackProgress
+    }
     LaunchedEffect(isQueueOpen) {
         if (!isDraggingQueue) {
             val target = if (isQueueOpen) 1f else 0f
+            if (!isQueueOpen && lastBackScrub > 0.01f) {
+                queueRevealAnim.snapTo((queueRevealAnim.value * (1f - lastBackScrub * 0.65f)).coerceIn(0f, 1f))
+                lastBackScrub = 0f
+            } else if (isQueueOpen) {
+                lastBackScrub = 0f
+            }
             if (abs(queueRevealAnim.value - target) > 0.001f) {
                 queueRevealAnim.animateTo(
                     targetValue = target,
@@ -399,7 +410,7 @@ internal fun LandscapeVerticalLeftPane(
                 }
             }
     ) {
-        val reveal = queueRevealAnim.value
+        val reveal = (queueRevealAnim.value * (1f - queueBackProgress * 0.65f)).coerceIn(0f, 1f)
         val coverShiftPx = with(density) { 28.dp.toPx() }
 
         // Layer A: Cover + Metadata (left-aligned, enlarged, zero buttons)

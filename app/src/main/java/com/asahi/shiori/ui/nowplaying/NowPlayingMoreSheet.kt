@@ -1,10 +1,12 @@
 package com.asahi.shiori.ui.nowplaying
 
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -39,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +72,7 @@ import com.asahi.shiori.ui.components.FlamingoHaptics
 import com.asahi.shiori.ui.components.LocalHapticEnabled
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private enum class MoreMenuPage {
     Main,
@@ -108,9 +112,13 @@ fun NowPlayingMoreSheet(
     val view = LocalView.current
     val hapticEnabled = LocalHapticEnabled.current
 
+    val scope = rememberCoroutineScope()
+    val backCancelSpring = remember { spring<Float>(dampingRatio = 0.80f, stiffness = 440f) }
     var page by remember { mutableStateOf(MoreMenuPage.Main) }
     var tagDetails by remember(track.uri) { mutableStateOf<TrackTagDetails?>(null) }
-    var backScrubProgress by remember { mutableFloatStateOf(0f) }
+    val backScrubAnim = remember { Animatable(0f) }
+    var backSwipeDir by remember { mutableFloatStateOf(1f) }
+    val backScrubProgress = backScrubAnim.value
 
     val suppressBackdrop = visible && page == MoreMenuPage.LyricOffset
     LaunchedEffect(suppressBackdrop) {
@@ -119,12 +127,12 @@ fun NowPlayingMoreSheet(
 
     LaunchedEffect(visible, track.uri) {
         if (visible) {
-            backScrubProgress = 0f
+            backScrubAnim.snapTo(0f)
             if (tagDetails == null) {
                 tagDetails = onLoadTagDetails()
             }
         } else {
-            backScrubProgress = 0f
+            backScrubAnim.snapTo(0f)
             page = MoreMenuPage.Main
         }
     }
@@ -133,16 +141,21 @@ fun NowPlayingMoreSheet(
         PredictiveBackHandler(enabled = true) { progressFlow ->
             try {
                 progressFlow.collect { event ->
-                    backScrubProgress = event.progress.coerceIn(0f, 1f)
+                    val rawP = event.progress.coerceIn(0f, 1f)
+                    val curvedP = 1f - (1f - rawP) * (1f - rawP)
+                    backSwipeDir = if (event.swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+                    backScrubAnim.snapTo(curvedP)
                 }
-                backScrubProgress = 0f
+                backScrubAnim.snapTo(0f)
                 if (page != MoreMenuPage.Main) {
                     page = MoreMenuPage.Main
                 } else {
                     onDismiss()
                 }
             } catch (_: CancellationException) {
-                backScrubProgress = 0f
+                scope.launch {
+                    backScrubAnim.animateTo(0f, backCancelSpring)
+                }
             }
         }
     }
@@ -215,10 +228,12 @@ fun NowPlayingMoreSheet(
             Box(
                 modifier = Modifier
                     .graphicsLayer {
-                        val s = 1f - backScrubProgress * 0.10f
+                        val p = backScrubAnim.value
+                        val s = 1f - p * 0.10f
                         scaleX = s
                         scaleY = s
-                        alpha = 1f - backScrubProgress * 0.65f
+                        translationX = backSwipeDir * p * 14.dp.toPx()
+                        alpha = 1f - p * 0.55f
                         transformOrigin = anchorOrigin
                     }
                     .shadow(
