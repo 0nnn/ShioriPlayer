@@ -17,8 +17,8 @@ android {
         targetSdk 36
         // Keep alpha internal versionCode fixed so same-key alpha builds can overwrite or downgrade freely;
         // increment versionCode only when promoting to a new beta/stable milestone.
-        versionCode 40
-        versionName "1.1.1"
+        versionCode 41
+        versionName "1.1.2"
 
         resourceConfigurations += ["en", "zh-rCN", "zh-rTW", "ja"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
