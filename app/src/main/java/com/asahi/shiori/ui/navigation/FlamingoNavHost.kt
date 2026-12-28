@@ -1,22 +1,42 @@
 package com.asahi.shiori.ui.navigation
 
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.EaseOutQuart
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -33,12 +53,12 @@ import com.asahi.shiori.ui.library.LibraryViewModel
 import com.asahi.shiori.ui.library.PlaylistsScreen
 import com.asahi.shiori.ui.library.TrackListScreen
 import com.asahi.shiori.ui.settings.AboutScreen
+import com.asahi.shiori.ui.settings.AutoFuriganaSettingsScreen
 import com.asahi.shiori.ui.settings.ColorOsLyricSettingsScreen
 import com.asahi.shiori.ui.settings.CrossfadeSettingsScreen
 import com.asahi.shiori.ui.settings.ExoPlayerSettingsScreen
 import com.asahi.shiori.ui.settings.FfmpegCodecListScreen
 import com.asahi.shiori.ui.settings.FluidShaderSettingsScreen
-import com.asahi.shiori.ui.settings.AutoFuriganaSettingsScreen
 import com.asahi.shiori.ui.settings.LandscapePlayerSettingsScreen
 import com.asahi.shiori.ui.settings.LibraryOverviewScreen
 import com.asahi.shiori.ui.settings.ListeningHistorySettingsScreen
@@ -50,7 +70,29 @@ import com.asahi.shiori.ui.settings.ReplayGainSettingsScreen
 import com.asahi.shiori.ui.settings.SettingsScreen
 import com.asahi.shiori.ui.settings.UiSettingsScreen
 import com.asahi.shiori.ui.settings.VocalSeparationSettingsScreen
+import com.asahi.shiori.ui.theme.FlamingoTheme
 import kotlin.math.abs
+
+private const val PushDurationMs = 380
+private const val PopDurationMs = 360
+private const val UnderlyingParallaxFraction = 0.26f
+
+// Crisp launch + long silk deceleration for forward right-to-left push
+private val PushEasing = CubicBezierEasing(0.18f, 0.90f, 0.22f, 1.0f)
+
+// Tactile, direct thumb tracking early in interactive predictive back scrub,
+// gliding into a weightless ease-out tail upon commit
+private val PredictivePopEasing = CubicBezierEasing(0.35f, 0.32f, 0.38f, 1.0f)
+
+private val PopCardTransformOrigin = TransformOrigin(0.88f, 0.5f)
+private val PopCardMaxCornerDp = 28.dp
+private val PopCardMaxElevationDp = 24.dp
+private val EdgeCastShadowWidthDp = 32.dp
+private val GlassRimStrokeDp = 0.75.dp
+
+private class NavTransitionDirection {
+    var isPop: Boolean = false
+}
 
 private fun NavHostController.navigateSingleTop(dest: AppDestination) {
     navigate(dest) {
@@ -64,35 +106,200 @@ private fun NavHostController.safePopBackStack() {
     }
 }
 
+private inline fun <reified T : Any> NavGraphBuilder.shioriComposable(
+    direction: NavTransitionDirection,
+    noinline content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit
+) {
+    composable<T> { entry ->
+        PredictiveBackPageContainer(direction = direction) {
+            content(entry)
+        }
+    }
+}
+
+/**
+ * Wraps each navigation destination to render optical depth cues synced frame-for-frame
+ * with Navigation Compose's SeekableTransitionState (zero recompositions during 120Hz scrub):
+ * - Exiting top card (Pop / Predictive Back): lifts into a rounded card with native elevation,
+ *   directional left-edge cast shadow, and a whisper-thin hairline glass rim.
+ * - Entering top sheet (Push): sweeps a soft directional left-edge cast shadow across the
+ *   receding page.
+ * - Underlying page (Push exit / Pop enter): stays full-bleed opaque under a smooth optical
+ *   dim veil instead of muddy alpha fading.
+ */
+@Composable
+private fun AnimatedContentScope.PredictiveBackPageContainer(
+    direction: NavTransitionDirection,
+    content: @Composable () -> Unit
+) {
+    val isDark = FlamingoTheme.colors.isDark
+    val progressState = transition.animateFloat(
+        transitionSpec = {
+            if (direction.isPop) {
+                tween(durationMillis = PopDurationMs, easing = PredictivePopEasing)
+            } else {
+                tween(durationMillis = PushDurationMs, easing = PushEasing)
+            }
+        },
+        label = "nav_page_transition"
+    ) { state ->
+        if (state == EnterExitState.Visible) 0f else 1f
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                val p = progressState.value.coerceIn(0f, 1f)
+                if (p <= 0.001f || p >= 0.999f) return@drawBehind
+                val isExiting = transition.targetState == EnterExitState.PostExit
+                val isTopCard = if (direction.isPop) isExiting else !isExiting
+                if (!isTopCard) return@drawBehind
+
+                // Soft directional shadow cast to the left of the moving top page
+                val fadeIn = (p / 0.08f).coerceIn(0f, 1f)
+                val fadeOut = (1f - ((p - 0.72f) / 0.28f).coerceIn(0f, 1f))
+                val peakAlpha = if (isDark) 0.44f else 0.16f
+                val shadowAlpha = peakAlpha * fadeIn * fadeOut
+                if (shadowAlpha <= 0.002f) return@drawBehind
+
+                val shadowWidthPx = EdgeCastShadowWidthDp.toPx()
+                val verticalInsetPx = if (direction.isPop) {
+                    val peel = (p / 0.14f).coerceIn(0f, 1f)
+                    val smoothPeel = peel * peel * (3f - 2f * peel)
+                    PopCardMaxCornerDp.toPx() * smoothPeel * 0.55f
+                } else {
+                    0f
+                }
+                val shadowHeight = (size.height - verticalInsetPx * 2f).coerceAtLeast(0f)
+                if (shadowHeight <= 0f) return@drawBehind
+
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0.0f to Color.Transparent,
+                        0.45f to Color.Black.copy(alpha = shadowAlpha * 0.28f),
+                        1.0f to Color.Black.copy(alpha = shadowAlpha),
+                        startX = -shadowWidthPx,
+                        endX = 0f
+                    ),
+                    topLeft = Offset(-shadowWidthPx, verticalInsetPx),
+                    size = Size(shadowWidthPx, shadowHeight)
+                )
+            }
+            .graphicsLayer {
+                val p = progressState.value.coerceIn(0f, 1f)
+                val isExiting = transition.targetState == EnterExitState.PostExit
+                val isPopPeelCard = p > 0.001f && direction.isPop && isExiting
+
+                if (isPopPeelCard) {
+                    val peel = (p / 0.14f).coerceIn(0f, 1f)
+                    val smoothPeel = peel * peel * (3f - 2f * peel)
+                    val cornerPx = PopCardMaxCornerDp.toPx() * smoothPeel
+                    val releaseFade = (1f - ((p - 0.80f) / 0.20f).coerceIn(0f, 1f))
+                    shadowElevation = PopCardMaxElevationDp.toPx() * smoothPeel * releaseFade
+                    ambientShadowColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.20f)
+                    spotShadowColor = Color.Black.copy(alpha = if (isDark) 0.62f else 0.26f)
+                    if (cornerPx > 0.5f) {
+                        shape = RoundedCornerShape(cornerPx)
+                        clip = true
+                    } else {
+                        shape = RectangleShape
+                        clip = false
+                    }
+                } else {
+                    shadowElevation = 0f
+                    shape = RectangleShape
+                    clip = false
+                }
+            }
+            .drawWithContent {
+                drawContent()
+
+                val p = progressState.value.coerceIn(0f, 1f)
+                if (p <= 0.001f) return@drawWithContent
+
+                val isExiting = transition.targetState == EnterExitState.PostExit
+                val isTopCard = if (direction.isPop) isExiting else !isExiting
+
+                if (!isTopCard) {
+                    // Real optical dim veil over the full-bleed underlying page
+                    val maxScrim = if (isDark) 0.44f else 0.16f
+                    val scrimAlpha = (p * maxScrim).coerceIn(0f, maxScrim)
+                    if (scrimAlpha > 0.002f) {
+                        drawRect(color = Color.Black.copy(alpha = scrimAlpha))
+                    }
+                } else if (direction.isPop) {
+                    // Subtle hairline glass rim around the elevated peeling card
+                    val peel = (p / 0.14f).coerceIn(0f, 1f)
+                    val smoothPeel = peel * peel * (3f - 2f * peel)
+                    val releaseFade = (1f - ((p - 0.82f) / 0.18f).coerceIn(0f, 1f))
+                    val rimAlpha = (if (isDark) 0.14f else 0.08f) * smoothPeel * releaseFade
+                    if (rimAlpha > 0.002f) {
+                        val cornerPx = PopCardMaxCornerDp.toPx() * smoothPeel
+                        val strokePx = GlassRimStrokeDp.toPx()
+                        val halfStroke = strokePx * 0.5f
+                        drawRoundRect(
+                            color = (if (isDark) Color.White else Color.Black).copy(alpha = rimAlpha),
+                            topLeft = Offset(halfStroke, halfStroke),
+                            size = Size(
+                                (size.width - strokePx).coerceAtLeast(0f),
+                                (size.height - strokePx).coerceAtLeast(0f)
+                            ),
+                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            style = Stroke(width = strokePx)
+                        )
+                    }
+                }
+            }
+    ) {
+        content()
+    }
+}
+
 @Composable
 fun FlamingoNavHost(
     navController: NavHostController,
     selectedTab: HomeTab,
     modifier: Modifier = Modifier
 ) {
-    val predictivePopEasing = remember { CubicBezierEasing(0.22f, 0.18f, 0.22f, 1.0f) }
+    val direction = remember { NavTransitionDirection() }
+    val stageBackground = if (FlamingoTheme.colors.isDark) {
+        Color.Black
+    } else {
+        FlamingoTheme.colors.groupedBackground
+    }
 
     NavHost(
         navController = navController,
         startDestination = AppDestination.HomeRoot,
-        modifier = modifier,
+        modifier = modifier.background(stageBackground),
         enterTransition = {
-            slideInHorizontally(tween(340, easing = EaseOutQuart)) { it } +
-                fadeIn(tween(180, easing = EaseOutQuart), initialAlpha = 0.94f)
+            direction.isPop = false
+            slideInHorizontally(tween(PushDurationMs, easing = PushEasing)) { it }
         },
         exitTransition = {
-            slideOutHorizontally(tween(340, easing = EaseOutQuart)) { -it / 3 } +
-                fadeOut(tween(340, easing = EaseOutQuart), targetAlpha = 0.78f)
+            direction.isPop = false
+            slideOutHorizontally(tween(PushDurationMs, easing = PushEasing)) {
+                (-it * UnderlyingParallaxFraction).toInt()
+            }
         },
         popEnterTransition = {
-            slideInHorizontally(tween(320, easing = predictivePopEasing)) { -it / 3 } +
-                fadeIn(tween(320, easing = predictivePopEasing), initialAlpha = 0.78f)
+            direction.isPop = true
+            slideInHorizontally(tween(PopDurationMs, easing = PredictivePopEasing)) {
+                (-it * UnderlyingParallaxFraction).toInt()
+            }
         },
         popExitTransition = {
-            slideOutHorizontally(tween(320, easing = predictivePopEasing)) { it }
+            direction.isPop = true
+            slideOutHorizontally(tween(PopDurationMs, easing = PredictivePopEasing)) { it } +
+                scaleOut(
+                    animationSpec = tween(PopDurationMs, easing = PredictivePopEasing),
+                    targetScale = 0.94f,
+                    transformOrigin = PopCardTransformOrigin
+                )
         }
     ) {
-        composable<AppDestination.HomeRoot> {
+        shioriComposable<AppDestination.HomeRoot>(direction) {
             val pagerState = rememberPagerState(
                 initialPage = selectedTab.ordinal,
                 pageCount = { HomeTab.entries.size }
@@ -133,7 +340,7 @@ fun FlamingoNavHost(
             }
         }
 
-        composable<AppDestination.AllSongs> {
+        shioriComposable<AppDestination.AllSongs>(direction) {
             val viewModel: LibraryViewModel = hiltViewModel()
             val tracks by viewModel.sortedTracks.collectAsState()
             TrackListScreen(
@@ -145,7 +352,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.RecentlyPlayed> {
+        shioriComposable<AppDestination.RecentlyPlayed>(direction) {
             val viewModel: LibraryViewModel = hiltViewModel()
             val tracks by viewModel.recentTracks.collectAsState()
             TrackListScreen(
@@ -157,7 +364,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.Favorites> {
+        shioriComposable<AppDestination.Favorites>(direction) {
             val viewModel: LibraryViewModel = hiltViewModel()
             val tracks by viewModel.favoriteTracks.collectAsState()
             TrackListScreen(
@@ -170,7 +377,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.Albums> {
+        shioriComposable<AppDestination.Albums>(direction) {
             AlbumsScreen(
                 onBack = { navController.safePopBackStack() },
                 onAlbumClick = { albumName ->
@@ -179,7 +386,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.AlbumDetail> { entry ->
+        shioriComposable<AppDestination.AlbumDetail>(direction) { entry ->
             val route = entry.toRoute<AppDestination.AlbumDetail>()
             AlbumDetailScreen(
                 albumName = route.albumName,
@@ -190,7 +397,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.Artists> {
+        shioriComposable<AppDestination.Artists>(direction) {
             ArtistsScreen(
                 onBack = { navController.safePopBackStack() },
                 onArtistClick = { artistName ->
@@ -199,7 +406,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.ArtistDetail> { entry ->
+        shioriComposable<AppDestination.ArtistDetail>(direction) { entry ->
             val route = entry.toRoute<AppDestination.ArtistDetail>()
             ArtistDetailScreen(
                 artistName = route.artistName,
@@ -207,7 +414,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.Playlists> {
+        shioriComposable<AppDestination.Playlists>(direction) {
             PlaylistsScreen(
                 onBack = { navController.safePopBackStack() },
                 onOpenFavorites = { navController.navigateSingleTop(AppDestination.Favorites) },
@@ -217,7 +424,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.PlaylistDetail> { entry ->
+        shioriComposable<AppDestination.PlaylistDetail>(direction) { entry ->
             val route = entry.toRoute<AppDestination.PlaylistDetail>()
             val viewModel: LibraryViewModel = hiltViewModel()
             val tracksFlow = remember(route.playlistId) { viewModel.observePlaylistTracks(route.playlistId) }
@@ -232,7 +439,7 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.FolderTracks> { entry ->
+        shioriComposable<AppDestination.FolderTracks>(direction) { entry ->
             val route = entry.toRoute<AppDestination.FolderTracks>()
             val viewModel: LibraryViewModel = hiltViewModel()
             val tracksFlow = remember(route.folderPath) { viewModel.observeFolderTracks(route.folderPath) }
@@ -247,14 +454,14 @@ fun FlamingoNavHost(
         }
 
         // Settings Destinations
-        composable<AppDestination.SettingsMain> {
+        shioriComposable<AppDestination.SettingsMain>(direction) {
             SettingsScreen(
                 onBack = { navController.safePopBackStack() },
                 onNavigate = { navController.navigateSingleTop(it) }
             )
         }
 
-        composable<AppDestination.LibraryOverview> {
+        shioriComposable<AppDestination.LibraryOverview>(direction) {
             LibraryOverviewScreen(
                 onBack = { navController.safePopBackStack() },
                 onOpenFolder = { path, name ->
@@ -263,19 +470,19 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.UiSettings> {
+        shioriComposable<AppDestination.UiSettings>(direction) {
             UiSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.LyricSettings> {
+        shioriComposable<AppDestination.LyricSettings>(direction) {
             LyricSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.NotificationSettings> {
+        shioriComposable<AppDestination.NotificationSettings>(direction) {
             NotificationSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.ExoPlayerSettings> {
+        shioriComposable<AppDestination.ExoPlayerSettings>(direction) {
             ExoPlayerSettingsScreen(
                 onBack = { navController.safePopBackStack() },
                 onOpenMediaCodec = { navController.navigateSingleTop(AppDestination.MediaCodecList) },
@@ -283,52 +490,53 @@ fun FlamingoNavHost(
             )
         }
 
-        composable<AppDestination.MediaCodecList> {
+        shioriComposable<AppDestination.MediaCodecList>(direction) {
             MediaCodecListScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.FfmpegCodecList> {
+        shioriComposable<AppDestination.FfmpegCodecList>(direction) {
             FfmpegCodecListScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.CrossfadeSettings> {
+        shioriComposable<AppDestination.CrossfadeSettings>(direction) {
             CrossfadeSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.ReplayGainSettings> {
+        shioriComposable<AppDestination.ReplayGainSettings>(direction) {
             ReplayGainSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.ListeningHistorySettings> {
+        shioriComposable<AppDestination.ListeningHistorySettings>(direction) {
             ListeningHistorySettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.ColorOsLyricSettings> {
+        shioriComposable<AppDestination.ColorOsLyricSettings>(direction) {
             ColorOsLyricSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.LyriconSettings> {
+        shioriComposable<AppDestination.LyriconSettings>(direction) {
             LyriconSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.FluidShaderSettings> {
+        shioriComposable<AppDestination.FluidShaderSettings>(direction) {
             FluidShaderSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.VocalSeparationSettings> {
+        shioriComposable<AppDestination.VocalSeparationSettings>(direction) {
             VocalSeparationSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.LandscapePlayerSettings> {
+        shioriComposable<AppDestination.LandscapePlayerSettings>(direction) {
             LandscapePlayerSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.AutoFuriganaSettings> {
+        shioriComposable<AppDestination.AutoFuriganaSettings>(direction) {
             AutoFuriganaSettingsScreen(onBack = { navController.safePopBackStack() })
         }
 
-        composable<AppDestination.About> {
+        shioriComposable<AppDestination.About>(direction) {
             AboutScreen(onBack = { navController.safePopBackStack() })
         }
     }
 }
+
