@@ -21,12 +21,12 @@ object LyricCreditFilter {
             "配唱制作人|配唱製作人|配唱|声乐指导|聲樂指導|" +
             "制作人|製作人|执行制作人|執行製作人|联合制作人|聯合製作人|制作|製作|出品人|出品方|出品|监制|監製|统筹|統籌|企划|企劃|策划|策劃|文案|" +
             "录音师|錄音師|录音棚|錄音棚|录音室|錄音室|录音|錄音|" +
-            "混音师|混音師|混音棚|混音室|混音|缩混|縮混|" +
+            "混音工程师|混音工程師|混音师|混音師|混音棚|混音室|混音|缩混|縮混|" +
             "母带处理|母帶處理|母带工程|母帶工程|母带后期|母帶後期|母带|母帶|后期|後期|" +
             "音频编辑|音頻編輯|修音|编舞|編舞|" +
-            "木吉他|电吉他|電吉他|吉他|箱琴|贝斯|貝斯|贝司|貝司|架子鼓|打击乐|打擊樂|钢琴|鋼琴|键盘|鍵盤|" +
+            "原声吉他|原聲吉他|木吉他|电吉他|電吉他|12弦吉他|吉他|箱琴|贝斯|貝斯|贝司|貝司|架子鼓|打击乐|打擊樂|钢琴|鋼琴|键盘|鍵盤|" +
             "弦乐编写|弦樂編寫|弦乐团|弦樂團|弦乐|弦樂|小提琴|中提琴|大提琴|管弦乐|管弦樂|" +
-            "笛子|古筝|古箏|二胡|唢呐|嗩吶|琵琶|萨克斯|薩克斯|小号|小號|合成器|采样|採樣|程序|编程|編程|" +
+            "爱尔兰竖琴|愛爾蘭豎琴|竖琴|豎琴|哨音|手风琴|手風琴|曼陀林|布祖基琴|笛子|古筝|古箏|二胡|唢呐|嗩吶|琵琶|萨克斯|薩克斯|小号|小號|合成器|采样|採樣|程序|编程|編程|" +
             "发行方|發行方|发行|發行|版权方|版權方|词曲版权|詞曲版權|录音版权|錄音版權|版权|版權|" +
             "推广|推廣|营销|營銷|宣发|宣發|视觉|視覺|封面设计|封面設計|封面|美工|海报|海報|" +
             "翻译|翻譯|译词|譯詞|校对|校對|制谱|製譜|打轴|打軸|歌词制作|歌詞製作|歌词编辑|歌詞編輯|歌词提供|歌詞提供|歌词来源|歌詞來源|" +
@@ -37,14 +37,14 @@ object LyricCreditFilter {
             "작사|작곡|편곡|노래|보컬|코러스|프로듀서|프로듀싱|믹싱|마스터링|레코딩|기타|베이스|드럼|피아노|키보드|스트링"
 
     private const val EN_ROLES =
-        "lyricist|lyrics|words|music|composer|composed|written|writer|arranger|arranged|arrangement|" +
+        "lyricist|lyrics|words|music|composer|composed|written|writer|arranger|arranged|arrangement|original|" +
             "vocalist|vocals|vocal|singer|artist|performed|chorus|backing vocals|" +
-            "executive producer|co-producer|producer|produced|director|" +
+            "executive producer|executive produce|sound producer|sound produce|co-producer|co-produce|producer|produced|produce|director|" +
             "recording engineer|recording studio|recording|recorded|" +
             "mixing engineer|mixing|mixed|mix|" +
             "mastering engineer|mastering|mastered|master|" +
-            "electric guitar|acoustic guitar|guitar|bass|drums|percussion|piano|keyboards|keyboard|" +
-            "strings|violin|cello|synthesizer|synth|programming|sound engineer|engineer|studio|" +
+            "electric guitar|acoustic guitar|guitars?|bass|drums?|percussion|piano|keyboards?|keys|" +
+            "strings?|violin|viola|cello|flute|harp|accordion|mandolin|bouzouki|synthesizer|synth|programming|sound engineer|engineer|studio|" +
             "label|publisher|publishing|copyright|distributed|released|artwork|cover|illustration|" +
             "translation|translated|synced|lrc"
 
@@ -57,7 +57,7 @@ object LyricCreditFilter {
 
     // Bracketed CJK/EN roles like 【作词】xxx or [混音] xxx
     private val BRACKETED_ROLE_REGEX = Regex(
-        "^[【\\[(（](?:$CJK_MULTI_ROLES|$EN_ROLES|OP|SP)(?:$ROLE_JOINER(?:$CJK_MULTI_ROLES|$EN_ROLES|OP|SP))*[】\\])）]\\s*[:：\\-—]?\\s*.*$",
+        "^[【\\[(（](?:$CJK_MULTI_ROLES|$EN_ROLES|OP|SP|CV)(?:$ROLE_JOINER(?:$CJK_MULTI_ROLES|$EN_ROLES|OP|SP|CV))*[】\\])）]\\s*[:：\\-—]?\\s*.*$",
         RegexOption.IGNORE_CASE
     )
 
@@ -74,7 +74,7 @@ object LyricCreditFilter {
 
     // Publishing / rights codes: OP: ..., SP: ..., OP/SP: ...
     private val OP_SP_REGEX = Regex(
-        "^(?:OP|SP)(?:\\s*[/／&＆]\\s*(?:OP|SP))*\\s*[:：]\\s*.*$",
+        "^(?:OP|SP|CV)(?:\\s*[/／&＆]\\s*(?:OP|SP|CV))*\\s*[:：]\\s*.*$",
         RegexOption.IGNORE_CASE
     )
 
