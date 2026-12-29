@@ -58,7 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.asahi.shiori.domain.model.AppSettings
-import com.asahi.shiori.domain.model.Track
+import com.asahi.shiori.domain.model.MediaTrack
 import com.asahi.shiori.lyrics.model.VerticalLyricHelper
 import com.asahi.shiori.playback.RepeatMode
 import com.asahi.shiori.playback.SharedPlaybackState
@@ -957,7 +957,7 @@ private fun NowPlayingRightStage(
 
 @Composable
 private fun NowPlayingQueuePane(
-    queue: List<Track>,
+    queue: List<MediaTrack>,
     currentIndex: Int,
     onSkipToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
@@ -1019,7 +1019,7 @@ private fun NowPlayingQueuePane(
 
 @Composable
 private fun NowPlayingQueueRow(
-    track: Track,
+    track: MediaTrack,
     isCurrent: Boolean,
     onClick: () -> Unit,
     onRemove: () -> Unit

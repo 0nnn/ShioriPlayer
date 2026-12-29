@@ -50,11 +50,7 @@ fun buildLyricMainTextStyle(
             alignment = LineHeightStyle.Alignment.Center,
             trim = LineHeightStyle.Trim.None
         ),
-        lineBreak = LineBreak(
-            strategy = if (lineBalance) LineBreak.Strategy.Balanced else LineBreak.Strategy.Simple,
-            strictness = LineBreak.Strictness.Default,
-            wordBreak = LineBreak.WordBreak.Default
-        )
+        lineBreak = platformLyricLineBreak(lineBalance = lineBalance, hasKana = false)
     )
 }
 
@@ -83,14 +79,8 @@ fun applySmartLineBreak(
 ): TextStyle {
     val hasKana = JapaneseLineBreakHelper.containsJapaneseKana(plainText)
     return style.copy(
-        lineBreak = LineBreak(
-            strategy = when {
-                lineBalance -> LineBreak.Strategy.Balanced
-                hasKana -> LineBreak.Strategy.HighQuality
-                else -> LineBreak.Strategy.Simple
-            },
-            strictness = if (hasKana) LineBreak.Strictness.Normal else LineBreak.Strictness.Default,
-            wordBreak = if (hasKana) LineBreak.WordBreak.Phrase else LineBreak.WordBreak.Default
-        )
+        lineBreak = platformLyricLineBreak(lineBalance = lineBalance, hasKana = hasKana)
     )
 }
+
+internal expect fun platformLyricLineBreak(lineBalance: Boolean, hasKana: Boolean): LineBreak
