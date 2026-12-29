@@ -95,6 +95,61 @@ class DesktopStage4EngineTest {
         assertEquals(Short.MAX_VALUE.toInt(), s1)
     }
 
+    @Test
+    fun libraryRepositoryPersistsFavoritesAndPlaylistsCrud() = runBlocking {
+        val tempDir = Files.createTempDirectory("shiori-playlist-test").toFile()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        try {
+            val wavFile = File(tempDir, "song_a.wav")
+            writeSilentWav(wavFile, durationSec = 2)
+            val store = DesktopSettingsStore(
+                file = File(tempDir, "settings.json"),
+                initialDefaultFolders = listOf(tempDir.absolutePath)
+            )
+            val scanner = DesktopAudioScanner(coverCacheDir = File(tempDir, "covers"))
+            val repo = com.asahi.shiori.desktop.data.DesktopLibraryRepository(store, scanner, scope)
+            assertEquals(1, repo.refreshLibrary())
+            val track = repo.tracks.value.first()
+
+            repo.toggleFavorite(track.uri)
+            assertTrue(track.uri in repo.favoriteUris.value)
+            repo.toggleFavorite(track.uri)
+            assertTrue(track.uri !in repo.favoriteUris.value)
+
+            val pid = repo.createPlaylist("Night Drive")
+            assertTrue(pid > 0L)
+            repo.addTrackToPlaylist(pid, track.uri)
+            assertEquals(listOf(track.uri), repo.tracksForPlaylist(pid).map { it.uri })
+
+            repo.renamePlaylist(pid, "Midnight Drive")
+            assertEquals("Midnight Drive", repo.playlists.value.first { it.id == pid }.name)
+
+            repo.removeTrackFromPlaylist(pid, track.uri)
+            assertTrue(repo.tracksForPlaylist(pid).isEmpty())
+
+            repo.deletePlaylist(pid)
+            assertTrue(repo.playlists.value.isEmpty())
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun inMemoryPlaybackPortSupportsEnqueueNextAndRemove() {
+        val t1 = MediaTrack(id = "1", uri = "file:///1.flac", title = "One", artist = "A", durationMs = 10_000L)
+        val t2 = MediaTrack(id = "2", uri = "file:///2.flac", title = "Two", artist = "A", durationMs = 10_000L)
+        val t3 = MediaTrack(id = "3", uri = "file:///3.flac", title = "Three", artist = "A", durationMs = 10_000L)
+        val port = com.asahi.shiori.playback.InMemoryPlaybackPort()
+
+        port.playTrack(t1, listOf(t1, t2))
+        port.enqueueNext(t3)
+        assertEquals(listOf("1", "3", "2"), port.state.value.queue.map { it.id })
+
+        port.removeFromQueue(1)
+        assertEquals(listOf("1", "2"), port.state.value.queue.map { it.id })
+    }
+
     private fun writeSilentWav(file: File, durationSec: Int) {
         val sampleRate = 44_100f
         val channels = 2

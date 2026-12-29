@@ -29,6 +29,9 @@ interface PlaybackPort {
     fun toggleShuffle()
     fun cycleRepeatMode()
     fun setVolume(volume: Float)
+    fun enqueueNext(track: MediaTrack) {}
+    fun addToQueue(track: MediaTrack) {}
+    fun removeFromQueue(index: Int) {}
 }
 
 /**
@@ -41,12 +44,21 @@ interface LibraryPort {
     val artists: StateFlow<List<MediaArtist>>
     val folders: StateFlow<List<Folder>>
     val playlists: StateFlow<List<MediaPlaylist>>
+    val favoriteUris: StateFlow<Set<String>>
     val recentlyPlayed: StateFlow<List<MediaTrack>>
     val isScanning: StateFlow<Boolean>
 
     suspend fun refreshLibrary(): Int
     suspend fun setFolderHidden(path: String, hidden: Boolean)
     fun searchTracks(query: String): List<MediaTrack>
+
+    suspend fun toggleFavorite(trackUri: String) {}
+    suspend fun createPlaylist(name: String): Long = -1L
+    suspend fun renamePlaylist(id: Long, name: String) {}
+    suspend fun deletePlaylist(id: Long) {}
+    suspend fun addTrackToPlaylist(playlistId: Long, trackUri: String) {}
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {}
+    fun tracksForPlaylist(playlistId: Long): List<MediaTrack> = emptyList()
 }
 
 /**

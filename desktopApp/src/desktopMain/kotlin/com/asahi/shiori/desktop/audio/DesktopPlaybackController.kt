@@ -51,6 +51,12 @@ class DesktopPlaybackController(
 
     init {
         applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
+        scope.launch {
+            settingsStore.settings.collect {
+                applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
+                updateLyricIndex(_positionMs.value)
+            }
+        }
     }
 
     override fun playTrack(track: MediaTrack, queue: List<MediaTrack>) {
@@ -196,6 +202,82 @@ class DesktopPlaybackController(
         }
     }
 
+    override fun enqueueNext(track: MediaTrack) {
+        val current = _state.value
+        if (current.queue.isEmpty() || current.currentTrack == null) {
+            playTrack(track, listOf(track))
+            return
+        }
+        val insertIdx = (current.currentIndex + 1).coerceIn(0, current.queue.size)
+        val nextQueue = current.queue.toMutableList().apply { add(insertIdx, track) }
+        val shifted = current.playOrderIndices.map { if (it >= insertIdx) it + 1 else it }.toMutableList()
+        val nextOrder = if (!current.shuffleEnabled) {
+            nextQueue.indices.toList()
+        } else {
+            val curPos = shifted.indexOf(current.currentIndex)
+            if (curPos >= 0) shifted.add(curPos + 1, insertIdx) else shifted.add(insertIdx)
+            shifted
+        }
+        _state.update { it.copy(queue = nextQueue, playOrderIndices = nextOrder) }
+    }
+
+    override fun addToQueue(track: MediaTrack) {
+        val current = _state.value
+        if (current.queue.isEmpty() || current.currentTrack == null) {
+            playTrack(track, listOf(track))
+            return
+        }
+        val insertIdx = current.queue.size
+        val nextQueue = current.queue + track
+        val nextOrder = (current.playOrderIndices.ifEmpty { current.queue.indices.toList() }) + insertIdx
+        _state.update { it.copy(queue = nextQueue, playOrderIndices = nextOrder) }
+    }
+
+    override fun removeFromQueue(index: Int) {
+        val current = _state.value
+        if (index !in current.queue.indices) return
+        if (current.queue.size == 1) {
+            engine.stop()
+            _positionMs.value = 0L
+            _state.update {
+                it.copy(
+                    currentTrack = null,
+                    queue = emptyList(),
+                    currentIndex = 0,
+                    isPlaying = false,
+                    durationMs = 0L,
+                    playOrderIndices = emptyList(),
+                    lyrics = ParsedLyrics.EMPTY,
+                    activeLyricIndex = -1
+                )
+            }
+            return
+        }
+        val nextQueue = current.queue.toMutableList().apply { removeAt(index) }
+        val adjustedCurrent = when {
+            index < current.currentIndex -> current.currentIndex - 1
+            index == current.currentIndex -> current.currentIndex.coerceAtMost(nextQueue.lastIndex)
+            else -> current.currentIndex
+        }
+        val nextOrder = current.playOrderIndices
+            .filter { it != index }
+            .map { if (it > index) it - 1 else it }
+            .ifEmpty { nextQueue.indices.toList() }
+        if (index == current.currentIndex) {
+            startTrackAt(
+                track = nextQueue[adjustedCurrent],
+                queue = nextQueue,
+                index = adjustedCurrent,
+                order = nextOrder,
+                startMs = 0L
+            )
+        } else {
+            _state.update {
+                it.copy(queue = nextQueue, currentIndex = adjustedCurrent, playOrderIndices = nextOrder)
+            }
+        }
+    }
+
     override fun close() {
         engine.close()
     }
@@ -306,7 +388,8 @@ class DesktopPlaybackController(
     private fun updateLyricIndex(positionMs: Long) {
         val current = _state.value
         if (current.lyrics.isEmpty) return
-        val nextIdx = findActiveLyricIndex(current.lyrics.lines, positionMs)
+        val offsetMs = settingsStore.settings.value.effectiveLyricOffsetMs(current.currentTrack?.uri)
+        val nextIdx = findActiveLyricIndex(current.lyrics.lines, positionMs + offsetMs)
         if (nextIdx != current.activeLyricIndex) {
             _state.update { it.copy(activeLyricIndex = nextIdx) }
         }

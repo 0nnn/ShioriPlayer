@@ -18,24 +18,39 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 @Serializable
+data class DesktopPlaylistRecord(
+    val id: Long,
+    val name: String,
+    val trackUris: List<String> = emptyList(),
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
 data class DesktopPersistedConfig(
-    val themeMode: String = ThemeMode.DARK.name,
+    val themeMode: String = ThemeMode.AUTO.name,
+    val appLanguage: String = "auto",
     val musicFolders: List<String> = emptyList(),
     val hiddenFolders: List<String> = emptyList(),
     val excludeUnderOneMinute: Boolean = false,
     val songSortOrder: String = SongSortOrder.TITLE.name,
     val sortDescending: Boolean = false,
+    val listenHistoryEnabled: Boolean = true,
     val nowPlayingTranslation: Boolean = true,
+    val lyricBlurEffect: Boolean = true,
     val lyricFuriganaEnabled: Boolean = true,
     val lyricCleanRedundantRuby: Boolean = true,
     val embeddedLyricsFirst: Boolean = true,
     val lyricFilterCredits: Boolean = false,
+    val landscapeVerticalCjkEnabled: Boolean = false,
+    val trackLyricOffsets: Map<String, Int> = emptyMap(),
     val replayGainMode: String = ReplayGainMode.OFF.name,
     val replayGainPreampDb: Float = 0f,
     val replayGainFallbackGainDb: Float = 0f,
     val replayGainPreventClipping: Boolean = true,
     val volume: Float = 0.85f,
-    val recentTrackUris: List<String> = emptyList()
+    val recentTrackUris: List<String> = emptyList(),
+    val favoriteTrackUris: List<String> = emptyList(),
+    val playlists: List<DesktopPlaylistRecord> = emptyList()
 )
 
 /**
@@ -77,11 +92,15 @@ class DesktopSettingsStore(
                 excludeUnderOneMinute = updated.excludeUnderOneMinute,
                 songSortOrder = updated.songSortOrder.name,
                 sortDescending = updated.sortDescending,
+                listenHistoryEnabled = updated.listenHistoryEnabled,
                 nowPlayingTranslation = updated.nowPlayingTranslation,
+                lyricBlurEffect = updated.lyricBlurEffect,
                 lyricFuriganaEnabled = updated.lyricFuriganaEnabled,
                 lyricCleanRedundantRuby = updated.lyricCleanRedundantRuby,
                 embeddedLyricsFirst = updated.embeddedLyricsFirst,
                 lyricFilterCredits = updated.lyricFilterCredits,
+                landscapeVerticalCjkEnabled = updated.landscapeVerticalCjkEnabled,
+                trackLyricOffsets = updated.trackLyricOffsets,
                 replayGainMode = updated.replayGainMode.name,
                 replayGainPreampDb = updated.replayGainPreampDb,
                 replayGainFallbackGainDb = updated.replayGainFallbackGainDb,
@@ -116,11 +135,15 @@ class DesktopSettingsStore(
         excludeUnderOneMinute = excludeUnderOneMinute,
         songSortOrder = SongSortOrder.fromStored(songSortOrder),
         sortDescending = sortDescending,
+        listenHistoryEnabled = listenHistoryEnabled,
         nowPlayingTranslation = nowPlayingTranslation,
+        lyricBlurEffect = lyricBlurEffect,
         lyricFuriganaEnabled = lyricFuriganaEnabled,
         lyricCleanRedundantRuby = lyricCleanRedundantRuby,
         embeddedLyricsFirst = embeddedLyricsFirst,
         lyricFilterCredits = lyricFilterCredits,
+        landscapeVerticalCjkEnabled = landscapeVerticalCjkEnabled,
+        trackLyricOffsets = trackLyricOffsets,
         replayGainMode = ReplayGainMode.fromStored(replayGainMode),
         replayGainPreampDb = replayGainPreampDb,
         replayGainFallbackGainDb = replayGainFallbackGainDb,

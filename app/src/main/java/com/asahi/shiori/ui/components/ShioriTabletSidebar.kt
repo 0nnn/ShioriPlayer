@@ -170,7 +170,6 @@ fun ShioriTabletSidebar(
 
     val trimmedQuery = query.trim()
     val showHome = trimmedQuery.isEmpty() || homeLabel.contains(trimmedQuery, ignoreCase = true)
-    val showLibrary = trimmedQuery.isEmpty() || libraryLabel.contains(trimmedQuery, ignoreCase = true)
     val filteredShortcuts = remember(shortcuts, trimmedQuery) {
         if (trimmedQuery.isEmpty()) shortcuts
         else shortcuts.filter { it.label.contains(trimmedQuery, ignoreCase = true) }
@@ -264,26 +263,6 @@ fun ShioriTabletSidebar(
                             onClick = {
                                 FlamingoHaptics.tick(view, hapticEnabled)
                                 onSelectTab(HomeTab.HOME)
-                            }
-                        )
-                    }
-                }
-                if (showLibrary) {
-                    item(key = "tab_library") {
-                        SidebarNavRow(
-                            label = libraryLabel,
-                            selected = isHomeRoot && selectedTab == HomeTab.LIBRARY,
-                            leading = { tint ->
-                                Icon(
-                                    imageVector = ShioriIcons.LibraryMusic,
-                                    contentDescription = libraryLabel,
-                                    tint = tint,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                FlamingoHaptics.tick(view, hapticEnabled)
-                                onSelectTab(HomeTab.LIBRARY)
                             }
                         )
                     }

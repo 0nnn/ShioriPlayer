@@ -65,7 +65,26 @@ class DesktopLibraryRepository(
         )
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    override val playlists: StateFlow<List<MediaPlaylist>> = MutableStateFlow(emptyList())
+    override val favoriteUris: StateFlow<Set<String>> = settingsStore.config
+        .map { it.favoriteTrackUris.toSet() }
+        .stateIn(scope, SharingStarted.Eagerly, settingsStore.config.value.favoriteTrackUris.toSet())
+
+    override val playlists: StateFlow<List<MediaPlaylist>> = combine(
+        tracks,
+        settingsStore.config
+    ) { visibleTracks, cfg ->
+        val byUri = visibleTracks.associateBy { it.uri }
+        cfg.playlists.map { record ->
+            val resolved = record.trackUris.mapNotNull { byUri[it] }
+            MediaPlaylist(
+                id = record.id,
+                name = record.name,
+                coverUri = resolved.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                trackCount = resolved.size,
+                createdAtMs = record.createdAtMs
+            )
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     override val recentlyPlayed: StateFlow<List<MediaTrack>> = combine(
         tracks,
@@ -115,6 +134,88 @@ class DesktopLibraryRepository(
             val updated = (listOf(trackUri) + cfg.recentTrackUris.filterNot { it == trackUri }).take(50)
             cfg.copy(recentTrackUris = updated)
         }
+    }
+
+    override suspend fun toggleFavorite(trackUri: String) {
+        settingsStore.updateConfig { cfg ->
+            val next = if (trackUri in cfg.favoriteTrackUris) {
+                cfg.favoriteTrackUris.filterNot { it == trackUri }
+            } else {
+                listOf(trackUri) + cfg.favoriteTrackUris
+            }
+            cfg.copy(favoriteTrackUris = next)
+        }
+    }
+
+    override suspend fun createPlaylist(name: String): Long {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return -1L
+        var createdId = -1L
+        settingsStore.updateConfig { cfg ->
+            val nextId = ((cfg.playlists.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(1L)
+            createdId = nextId
+            cfg.copy(
+                playlists = cfg.playlists + DesktopPlaylistRecord(
+                    id = nextId,
+                    name = trimmed,
+                    trackUris = emptyList(),
+                    createdAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+        return createdId
+    }
+
+    override suspend fun renamePlaylist(id: Long, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        settingsStore.updateConfig { cfg ->
+            cfg.copy(
+                playlists = cfg.playlists.map { p ->
+                    if (p.id == id) p.copy(name = trimmed) else p
+                }
+            )
+        }
+    }
+
+    override suspend fun deletePlaylist(id: Long) {
+        settingsStore.updateConfig { cfg ->
+            cfg.copy(playlists = cfg.playlists.filterNot { it.id == id })
+        }
+    }
+
+    override suspend fun addTrackToPlaylist(playlistId: Long, trackUri: String) {
+        settingsStore.updateConfig { cfg ->
+            cfg.copy(
+                playlists = cfg.playlists.map { p ->
+                    if (p.id == playlistId && trackUri !in p.trackUris) {
+                        p.copy(trackUris = p.trackUris + trackUri)
+                    } else {
+                        p
+                    }
+                }
+            )
+        }
+    }
+
+    override suspend fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {
+        settingsStore.updateConfig { cfg ->
+            cfg.copy(
+                playlists = cfg.playlists.map { p ->
+                    if (p.id == playlistId) {
+                        p.copy(trackUris = p.trackUris.filterNot { it == trackUri })
+                    } else {
+                        p
+                    }
+                }
+            )
+        }
+    }
+
+    override fun tracksForPlaylist(playlistId: Long): List<MediaTrack> {
+        val record = settingsStore.config.value.playlists.firstOrNull { it.id == playlistId } ?: return emptyList()
+        val byUri = tracks.value.associateBy { it.uri }
+        return record.trackUris.mapNotNull { byUri[it] }
     }
 
     override suspend fun setFolderHidden(path: String, hidden: Boolean) {

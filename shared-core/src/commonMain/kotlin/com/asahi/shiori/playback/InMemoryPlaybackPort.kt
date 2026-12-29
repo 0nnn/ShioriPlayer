@@ -162,6 +162,98 @@ class InMemoryPlaybackPort(
         _state.update { it.copy(volume = volume.coerceIn(0f, 1f)) }
     }
 
+    override fun enqueueNext(track: MediaTrack) {
+        val current = _state.value
+        if (current.queue.isEmpty() || current.currentTrack == null) {
+            playTrack(track, listOf(track))
+            return
+        }
+        val insertIdx = (current.currentIndex + 1).coerceIn(0, current.queue.size)
+        val nextQueue = current.queue.toMutableList().apply { add(insertIdx, track) }
+        val nextOrder = buildPlayOrderAfterInsert(current.playOrderIndices, current.currentIndex, insertIdx, current.shuffleEnabled)
+        _state.update { it.copy(queue = nextQueue, playOrderIndices = nextOrder) }
+    }
+
+    override fun addToQueue(track: MediaTrack) {
+        val current = _state.value
+        if (current.queue.isEmpty() || current.currentTrack == null) {
+            playTrack(track, listOf(track))
+            return
+        }
+        val insertIdx = current.queue.size
+        val nextQueue = current.queue + track
+        val nextOrder = (current.playOrderIndices.ifEmpty { current.queue.indices.toList() }) + insertIdx
+        _state.update { it.copy(queue = nextQueue, playOrderIndices = nextOrder) }
+    }
+
+    override fun removeFromQueue(index: Int) {
+        val current = _state.value
+        if (index !in current.queue.indices) return
+        if (current.queue.size == 1) {
+            _positionMs.value = 0L
+            _state.update {
+                it.copy(
+                    currentTrack = null,
+                    queue = emptyList(),
+                    currentIndex = 0,
+                    isPlaying = false,
+                    durationMs = 0L,
+                    playOrderIndices = emptyList(),
+                    lyrics = ParsedLyrics.EMPTY,
+                    activeLyricIndex = -1
+                )
+            }
+            return
+        }
+        val nextQueue = current.queue.toMutableList().apply { removeAt(index) }
+        val adjustedCurrent = when {
+            index < current.currentIndex -> current.currentIndex - 1
+            index == current.currentIndex -> current.currentIndex.coerceAtMost(nextQueue.lastIndex)
+            else -> current.currentIndex
+        }
+        val nextOrder = current.playOrderIndices
+            .filter { it != index }
+            .map { if (it > index) it - 1 else it }
+            .ifEmpty { nextQueue.indices.toList() }
+        if (index == current.currentIndex) {
+            val active = nextQueue[adjustedCurrent]
+            val lyrics = lyricsProvider(active)
+            _positionMs.value = 0L
+            _state.update {
+                it.copy(
+                    currentTrack = active,
+                    queue = nextQueue,
+                    currentIndex = adjustedCurrent,
+                    durationMs = active.durationMs.coerceAtLeast(0L),
+                    playOrderIndices = nextOrder,
+                    lyrics = lyrics,
+                    activeLyricIndex = findActiveLyricIndex(lyrics.lines, 0L)
+                )
+            }
+        } else {
+            _state.update {
+                it.copy(queue = nextQueue, currentIndex = adjustedCurrent, playOrderIndices = nextOrder)
+            }
+        }
+    }
+
+    private fun buildPlayOrderAfterInsert(
+        existingOrder: List<Int>,
+        currentIndex: Int,
+        insertIdx: Int,
+        shuffled: Boolean
+    ): List<Int> {
+        val shifted = existingOrder.map { if (it >= insertIdx) it + 1 else it }.toMutableList()
+        if (!shuffled) return (0..shifted.size).toList()
+        val curOrderPos = shifted.indexOf(currentIndex)
+        if (curOrderPos >= 0) {
+            shifted.add(curOrderPos + 1, insertIdx)
+        } else {
+            shifted.add(insertIdx)
+        }
+        return shifted
+    }
+
     /** Advances simulated playback clock by [deltaMs] while playing (used by tests & desktop preview). */
     fun advanceBy(deltaMs: Long) {
         val current = _state.value

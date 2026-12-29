@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,10 +46,15 @@ import com.asahi.shiori.desktop.audio.DesktopPlaybackController
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
+import com.asahi.shiori.domain.model.AppSettings
+import com.asahi.shiori.domain.model.ReplayGainMode
+import com.asahi.shiori.domain.model.ThemeMode
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
 import com.asahi.shiori.ui.components.ShioriIcons
 import com.asahi.shiori.ui.screens.ShioriWorkspaceScreen
+import com.asahi.shiori.ui.strings.LocalShioriStrings
+import com.asahi.shiori.ui.strings.ShioriLanguage
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,11 +114,11 @@ fun ShioriDesktopApp(
 ) {
     val scope = rememberCoroutineScope()
     val persistedConfig by settingsStore.config.collectAsState()
+    val appSettings by settingsStore.settings.collectAsState()
     val isScanning by libraryRepo.isScanning.collectAsState()
     val lastError by playbackController.lastError.collectAsState()
-
-    val hostSubtitle = remember {
-        "${System.getProperty("os.name")} · ${System.getProperty("os.arch")}"
+    val language = remember(persistedConfig.appLanguage) {
+        ShioriLanguage.fromStored(persistedConfig.appLanguage)
     }
 
     LaunchedEffect(Unit) {
@@ -129,15 +137,15 @@ fun ShioriDesktopApp(
         playbackPort = playbackController,
         libraryPort = libraryRepo,
         settingsPort = settingsStore,
-        subtitle = hostSubtitle,
-        statusText = playbackController.backendLabel,
+        language = language,
         errorBanner = lastError,
         showVolumeSlider = true,
         headerActions = {
+            val strings = LocalShioriStrings.current
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DesktopChip(label = "Add Folder", emphasized = true, onClick = pickFolderAction)
-                DesktopChip(
-                    label = if (isScanning) "Scanning..." else "Rescan",
+                DesktopActionChip(label = strings.actionAddFolder, emphasized = true, onClick = pickFolderAction)
+                DesktopActionChip(
+                    label = if (isScanning) strings.actionScanning else strings.actionRescan,
                     onClick = { scope.launch { libraryRepo.refreshLibrary() } }
                 )
             }
@@ -147,10 +155,22 @@ fun ShioriDesktopApp(
         },
         settingsContent = {
             DesktopSettingsPane(
+                settings = appSettings,
+                language = language,
                 musicFolders = persistedConfig.musicFolders,
                 backendLabel = playbackController.backendLabel,
+                onSelectTheme = { mode ->
+                    scope.launch { settingsStore.update { it.copy(themeMode = mode) } }
+                },
+                onSelectLanguage = { lang ->
+                    scope.launch { settingsStore.updateConfig { it.copy(appLanguage = lang.tag) } }
+                },
+                onUpdateSettings = { transform ->
+                    scope.launch { settingsStore.update(transform) }
+                },
                 onAddFolder = pickFolderAction,
-                onRemoveFolder = { path -> scope.launch { libraryRepo.removeMusicFolder(path) } }
+                onRemoveFolder = { path -> scope.launch { libraryRepo.removeMusicFolder(path) } },
+                onRescan = { scope.launch { libraryRepo.refreshLibrary() } }
             )
         }
     )
@@ -158,121 +178,296 @@ fun ShioriDesktopApp(
 
 @Composable
 private fun DesktopSettingsPane(
+    settings: AppSettings,
+    language: ShioriLanguage,
     musicFolders: List<String>,
     backendLabel: String,
+    onSelectTheme: (ThemeMode) -> Unit,
+    onSelectLanguage: (ShioriLanguage) -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onAddFolder: () -> Unit,
-    onRemoveFolder: (String) -> Unit
+    onRemoveFolder: (String) -> Unit,
+    onRescan: () -> Unit
 ) {
     val colors = FlamingoTheme.colors
+    val strings = LocalShioriStrings.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(start = 28.dp, end = 28.dp, top = 4.dp, bottom = 132.dp)
     ) {
-        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Music Folders (${musicFolders.size})",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onBackground
-                    )
-                    DesktopChip(label = "Add Folder", emphasized = true, onClick = onAddFolder)
-                }
-                if (musicFolders.isEmpty()) {
-                    Text(
-                        text = "No folders configured yet. Add a folder containing FLAC, MP3, M4A, OGG, OPUS, or WAV files.",
-                        fontSize = 13.sp,
-                        color = colors.textSecondary
-                    )
-                } else {
-                    musicFolders.forEach { folderPath ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = folderPath,
-                                fontSize = 13.sp,
-                                color = colors.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+        Column(
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // Appearance
+            SettingsSectionLabel(strings.settingsAppearance)
+            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(strings.settingsTheme, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ThemeMode.AUTO to strings.themeAuto,
+                            ThemeMode.LIGHT to strings.themeLight,
+                            ThemeMode.DARK to strings.themeDark
+                        ).forEach { (mode, label) ->
+                            DesktopActionChip(
+                                label = label,
+                                emphasized = settings.themeMode == mode,
+                                onClick = { onSelectTheme(mode) }
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            DesktopChip(label = "Remove", onClick = { onRemoveFolder(folderPath) })
+                        }
+                    }
+                }
+                FlamingoDivider(startIndent = 18.dp)
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(strings.settingsLanguage, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ShioriLanguage.AUTO to strings.languageAuto,
+                            ShioriLanguage.ZH_CN to "简体中文",
+                            ShioriLanguage.ZH_TW to "繁體中文",
+                            ShioriLanguage.JA to "日本語",
+                            ShioriLanguage.EN to "English"
+                        ).forEach { (lang, label) ->
+                            DesktopActionChip(
+                                label = label,
+                                emphasized = language == lang,
+                                onClick = { onSelectLanguage(lang) }
+                            )
                         }
                     }
                 }
             }
-            FlamingoDivider(startIndent = 18.dp)
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "Desktop Audio Backend",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onBackground
-                )
-                Text(
-                    text = backendLabel,
-                    fontSize = 13.sp,
-                    color = colors.textSecondary
+
+            // Library
+            SettingsSectionLabel(strings.settingsLibrary)
+            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${strings.settingsMusicFolders} (${musicFolders.size})",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onBackground
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DesktopActionChip(label = strings.actionRescan, onClick = onRescan)
+                            DesktopActionChip(label = strings.actionAddFolder, emphasized = true, onClick = onAddFolder)
+                        }
+                    }
+                    if (musicFolders.isEmpty()) {
+                        Text(
+                            text = strings.settingsNoFoldersHint,
+                            fontSize = 13.sp,
+                            color = colors.textSecondary
+                        )
+                    } else {
+                        musicFolders.forEach { folderPath ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = folderPath,
+                                    fontSize = 13.5.sp,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                DesktopActionChip(label = strings.actionRemove, onClick = { onRemoveFolder(folderPath) })
+                            }
+                        }
+                    }
+                }
+                FlamingoDivider(startIndent = 18.dp)
+                SettingsToggleRow(
+                    title = strings.settingsExcludeShort,
+                    checked = settings.excludeUnderOneMinute,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { it.copy(excludeUnderOneMinute = enabled) }
+                        onRescan()
+                    }
                 )
             }
+
+            // Lyrics
+            SettingsSectionLabel(strings.settingsLyrics)
+            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                SettingsToggleRow(
+                    title = strings.settingsShowTranslation,
+                    checked = settings.nowPlayingTranslation,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(nowPlayingTranslation = v) } }
+                )
+                FlamingoDivider(startIndent = 18.dp)
+                SettingsToggleRow(
+                    title = strings.settingsShowRuby,
+                    checked = settings.lyricFuriganaEnabled,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFuriganaEnabled = v) } }
+                )
+                FlamingoDivider(startIndent = 18.dp)
+                SettingsToggleRow(
+                    title = strings.settingsCleanRedundantRuby,
+                    checked = settings.lyricCleanRedundantRuby,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(lyricCleanRedundantRuby = v) } }
+                )
+                FlamingoDivider(startIndent = 18.dp)
+                SettingsToggleRow(
+                    title = strings.settingsVerticalCjk,
+                    checked = settings.landscapeVerticalCjkEnabled,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = v) } }
+                )
+                FlamingoDivider(startIndent = 18.dp)
+                SettingsToggleRow(
+                    title = strings.settingsFilterCredits,
+                    checked = settings.lyricFilterCredits,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFilterCredits = v) } }
+                )
+                FlamingoDivider(startIndent = 18.dp)
+                SettingsToggleRow(
+                    title = strings.settingsEmbeddedLyricsFirst,
+                    checked = settings.embeddedLyricsFirst,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(embeddedLyricsFirst = v) } }
+                )
+            }
+
+            // Audio
+            SettingsSectionLabel(strings.settingsAudio)
+            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(strings.settingsReplayGain, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ReplayGainMode.OFF to strings.replayGainOff,
+                            ReplayGainMode.TRACK to strings.replayGainTrack,
+                            ReplayGainMode.ALBUM to strings.replayGainAlbum,
+                            ReplayGainMode.AUTO to strings.replayGainAuto
+                        ).forEach { (mode, label) ->
+                            DesktopActionChip(
+                                label = label,
+                                emphasized = settings.replayGainMode == mode,
+                                onClick = { onUpdateSettings { it.copy(replayGainMode = mode) } }
+                            )
+                        }
+                    }
+                }
+                FlamingoDivider(startIndent = 18.dp)
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = strings.settingsAudioBackend,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onBackground
+                    )
+                    Text(
+                        text = backendLabel,
+                        fontSize = 13.sp,
+                        color = colors.textSecondary
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SettingsSectionLabel(text: String) {
+    Text(
+        text = text,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = FlamingoTheme.colors.textSecondary,
+        modifier = Modifier.padding(start = 14.dp, top = 2.dp)
+    )
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = FlamingoTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            color = colors.onBackground,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.switchTrackOn,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = colors.switchTrackOff,
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
     }
 }
 
 @Composable
 private fun DesktopEmptyLibraryCard(onAddFolder: () -> Unit) {
     val colors = FlamingoTheme.colors
+    val strings = LocalShioriStrings.current
     FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(28.dp),
+                .padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
-                imageVector = ShioriIcons.LibraryMusic,
+                imageVector = ShioriIcons.ShioriMark,
                 contentDescription = null,
                 tint = colors.primary,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(44.dp)
             )
             Text(
-                text = "Your Shiori Desktop Library is Empty",
-                fontSize = 17.sp,
+                text = strings.libraryEmptyTitle,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onBackground
             )
             Text(
-                text = "Add a local folder to browse albums, artists, cover art, and Japanese ruby lyrics.",
-                fontSize = 13.sp,
+                text = strings.libraryEmptySubtitle,
+                fontSize = 13.5.sp,
                 color = colors.textSecondary
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            DesktopChip(label = "Choose Music Folder", emphasized = true, onClick = onAddFolder)
+            Spacer(modifier = Modifier.height(6.dp))
+            DesktopActionChip(label = strings.libraryChooseFolder, emphasized = true, onClick = onAddFolder)
         }
     }
 }
 
 @Composable
-private fun DesktopChip(
+private fun DesktopActionChip(
     label: String,
     emphasized: Boolean = false,
     onClick: () -> Unit
@@ -288,7 +483,7 @@ private fun DesktopChip(
     ) {
         Text(
             text = label,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (emphasized) Color.White else colors.onBackground
         )
@@ -298,7 +493,6 @@ private fun DesktopChip(
 private fun pickDirectoryAsync(onResult: (File?) -> Unit) {
     SwingUtilities.invokeLater {
         val chooser = JFileChooser().apply {
-            dialogTitle = "Select Music Folder"
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
             isAcceptAllFileFilterUsed = false
         }
