@@ -72,7 +72,7 @@ import com.asahi.shiori.ui.components.FlamingoSilkScrubber
 import com.asahi.shiori.ui.components.ScrubberMath
 import com.asahi.shiori.ui.components.ShioriCoverArt
 import com.asahi.shiori.ui.components.ShioriIcons
-import com.asahi.shiori.ui.components.ShioriQualityBadge
+import com.asahi.shiori.ui.components.MusicQualityIndicator
 import com.asahi.shiori.ui.components.TranslationFuriganaButton
 import com.asahi.shiori.ui.components.effects.overlayEffect
 import com.asahi.shiori.ui.components.hairlineBorder
@@ -218,9 +218,6 @@ fun ShioriFloatingPlayerBar(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (state.currentTrack != null) {
-                            ShioriQualityBadge(quality = state.audioQuality)
-                        }
                     }
                     Text(
                         text = state.currentTrack?.let {
@@ -755,9 +752,8 @@ private fun NowPlayingLeftStage(
                     color = Color.White.copy(alpha = 0.62f),
                     modifier = Modifier.overlayEffect()
                 )
-                ShioriQualityBadge(
-                    quality = state.audioQuality,
-                    onDarkSurface = true
+                MusicQualityIndicator(
+                    quality = state.audioQuality
                 )
                 Text(
                     text = "-${formatSharedDurationMs(remainingMs)}",

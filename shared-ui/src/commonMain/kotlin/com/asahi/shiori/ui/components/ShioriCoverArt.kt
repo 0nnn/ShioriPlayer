@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
@@ -29,6 +30,7 @@ fun ShioriCoverArt(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 12.dp,
     shape: Shape? = null,
+    placeholderIcon: ImageVector = ShioriIcons.MusicNote,
     placeholderIconSize: Dp = 24.dp,
     showHairlineBorder: Boolean = true
 ) {
@@ -50,7 +52,7 @@ fun ShioriCoverArt(
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = ShioriIcons.MusicNote,
+            imageVector = placeholderIcon,
             contentDescription = null,
             tint = colors.textSecondary.copy(alpha = 0.55f),
             modifier = Modifier.size(placeholderIconSize)

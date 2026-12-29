@@ -7,19 +7,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -39,18 +41,23 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.foundation.focusable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.asahi.shiori.domain.LibraryAggregator
 import com.asahi.shiori.domain.model.MediaAlbum
 import com.asahi.shiori.domain.model.MediaArtist
-import com.asahi.shiori.domain.model.MediaPlaylist
 import com.asahi.shiori.domain.port.LibraryPort
 import com.asahi.shiori.domain.port.PlaybackPort
 import com.asahi.shiori.domain.port.SettingsPort
+import com.asahi.shiori.ui.components.LocalBottomBarInset
+import com.asahi.shiori.ui.home.HomeContent
+import com.asahi.shiori.ui.library.AlbumDetailContent
+import com.asahi.shiori.ui.library.AlbumsContent
+import com.asahi.shiori.ui.library.ArtistDetailContent
+import com.asahi.shiori.ui.library.ArtistsContent
+import com.asahi.shiori.ui.library.PlaylistsContent
+import com.asahi.shiori.ui.library.TrackListContent
 import com.asahi.shiori.ui.shell.ShioriAdaptiveShell
 import com.asahi.shiori.ui.shell.ShioriNavDestination
 import com.asahi.shiori.ui.shell.ShioriShellLabels
@@ -59,14 +66,18 @@ import com.asahi.shiori.ui.strings.ShioriLanguage
 import com.asahi.shiori.ui.strings.resolveShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import com.asahi.shiori.ui.theme.FlamingoTheme
+import com.asahi.shiori.ui.theme.LocalStablePaneWidthDp
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import com.asahi.shiori.ui.theme.ShioriMotion
 import com.asahi.shiori.ui.theme.ShioriWindowMetrics
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 /**
- * Single unified Shiori workspace screen shared across Samsung DeX, Android Tablets,
- * Windows, and Linux. Driven purely by [PlaybackPort], [LibraryPort], and [SettingsPort].
+ * Unified wide-screen workspace host (Desktop / Samsung DeX / Tablets) driving the single-source
+ * `:shared-ui` screens ([HomeContent], [TrackListContent], [AlbumsContent], [AlbumDetailContent],
+ * [ArtistsContent], [ArtistDetailContent], [PlaylistsContent]) through [PlaybackPort], [LibraryPort],
+ * and [SettingsPort].
  */
 @Composable
 fun ShioriWorkspaceScreen(
@@ -76,7 +87,6 @@ fun ShioriWorkspaceScreen(
     language: ShioriLanguage = ShioriLanguage.AUTO,
     errorBanner: String? = null,
     showVolumeSlider: Boolean = true,
-    headerActions: (@Composable () -> Unit)? = null,
     emptyState: @Composable () -> Unit = {},
     settingsContent: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
@@ -89,8 +99,8 @@ fun ShioriWorkspaceScreen(
     val playlists by libraryPort.playlists.collectAsState()
     val favoriteUris by libraryPort.favoriteUris.collectAsState()
     val recentlyPlayed by libraryPort.recentlyPlayed.collectAsState()
+    val isScanning by libraryPort.isScanning.collectAsState()
     val playbackState by playbackPort.state.collectAsState()
-    val positionMs by playbackPort.positionMs.collectAsState()
 
     val strings = remember(language) { resolveShioriStrings(language) }
     val labels = remember(strings) { ShioriShellLabels.from(strings) }
@@ -99,9 +109,7 @@ fun ShioriWorkspaceScreen(
     var selectedAlbum by remember { mutableStateOf<MediaAlbum?>(null) }
     var selectedArtist by remember { mutableStateOf<MediaArtist?>(null) }
     var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
-    var songsQuery by remember { mutableStateOf("") }
-    var favoritesQuery by remember { mutableStateOf("") }
-    var recentQuery by remember { mutableStateOf("") }
+    var recommendationSeed by remember { mutableIntStateOf(1) }
     var nowPlayingExpanded by remember { mutableStateOf(false) }
     val workspaceFocus = remember { FocusRequester() }
 
@@ -109,19 +117,18 @@ fun ShioriWorkspaceScreen(
         runCatching { workspaceFocus.requestFocus() }
     }
 
-    val sortedAndFilteredSongs = remember(tracks, settings.songSortOrder, settings.sortDescending, songsQuery) {
-        val sorted = LibraryAggregator.sortTracks(tracks, settings.songSortOrder, settings.sortDescending)
-        if (songsQuery.isBlank()) sorted else LibraryAggregator.searchTracks(sorted, songsQuery)
+    val sortedSongs = remember(tracks, settings.songSortOrder, settings.sortDescending) {
+        LibraryAggregator.sortTracks(tracks, settings.songSortOrder, settings.sortDescending)
     }
 
-    val favoriteTracks = remember(tracks, favoriteUris, settings.songSortOrder, settings.sortDescending, favoritesQuery) {
+    val favoriteTracks = remember(tracks, favoriteUris, settings.songSortOrder, settings.sortDescending) {
         val favs = tracks.filter { it.uri in favoriteUris }
-        val sorted = LibraryAggregator.sortTracks(favs, settings.songSortOrder, settings.sortDescending)
-        if (favoritesQuery.isBlank()) sorted else LibraryAggregator.searchTracks(sorted, favoritesQuery)
+        LibraryAggregator.sortTracks(favs, settings.songSortOrder, settings.sortDescending)
     }
 
-    val filteredRecent = remember(recentlyPlayed, recentQuery) {
-        if (recentQuery.isBlank()) recentlyPlayed else LibraryAggregator.searchTracks(recentlyPlayed, recentQuery)
+    val recommendations = remember(tracks, recommendationSeed) {
+        if (tracks.isEmpty()) emptyList()
+        else tracks.shuffled(Random(recommendationSeed * 7919 + tracks.size)).take(10)
     }
 
     val activePlaylist = remember(playlists, selectedPlaylistId) {
@@ -143,7 +150,11 @@ fun ShioriWorkspaceScreen(
 
     FlamingoTheme(themeMode = settings.themeMode) {
         val colors = FlamingoTheme.colors
-        CompositionLocalProvider(LocalShioriStrings provides strings) {
+        val bottomBarInset = if (playbackState.currentTrack != null) 112.dp else 24.dp
+        CompositionLocalProvider(
+            LocalShioriStrings provides strings,
+            LocalBottomBarInset provides bottomBarInset
+        ) {
             BoxWithConstraints(modifier = modifier.fillMaxSize()) {
                 val rootMetrics = remember(maxWidth, maxHeight) {
                     ShioriWindowMetrics(widthDp = maxWidth, heightDp = maxHeight)
@@ -152,7 +163,7 @@ fun ShioriWorkspaceScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(androidx.compose.ui.graphics.Color.Black)
+                            .background(Color.Black)
                             .focusRequester(workspaceFocus)
                             .focusable()
                             .onKeyEvent { event ->
@@ -189,7 +200,8 @@ fun ShioriWorkspaceScreen(
                                         if (event.isCtrlPressed || event.isAltPressed) {
                                             playbackPort.seekToPrevious()
                                         } else {
-                                            playbackPort.seekTo((positionMs - 5_000L).coerceAtLeast(0L))
+                                            val curPos = playbackPort.positionMs.value
+                                            playbackPort.seekTo((curPos - 5_000L).coerceAtLeast(0L))
                                         }
                                         true
                                     } else {
@@ -200,8 +212,9 @@ fun ShioriWorkspaceScreen(
                                         if (event.isCtrlPressed || event.isAltPressed) {
                                             playbackPort.seekToNext()
                                         } else {
+                                            val curPos = playbackPort.positionMs.value
                                             playbackPort.seekTo(
-                                                (positionMs + 5_000L).coerceAtMost(playbackState.durationMs.coerceAtLeast(0L))
+                                                (curPos + 5_000L).coerceAtMost(playbackState.durationMs.coerceAtLeast(0L))
                                             )
                                         }
                                         true
@@ -247,20 +260,17 @@ fun ShioriWorkspaceScreen(
                                 scaleY = layer1Scale
                                 alpha = (1f - sheetExpandProgress * 0.52f).coerceIn(0.45f, 1f)
                                 clip = sheetExpandProgress > 0.002f
-                                shape = if (sheetExpandProgress > 0.002f) FlamingoRoundedCornerShape(layer1Corner) else RectangleShape
+                                shape = if (sheetExpandProgress > 0.002f) {
+                                    FlamingoRoundedCornerShape(layer1Corner)
+                                } else {
+                                    RectangleShape
+                                }
                             },
                             floatingBottomBar = {
-                                ShioriFloatingPlayerBar(
+                                LocalPositionMiniPlayerBar(
+                                    playbackPort = playbackPort,
                                     state = playbackState,
-                                    positionMs = positionMs,
                                     onExpandNowPlaying = { nowPlayingExpanded = true },
-                                    onTogglePlayPause = playbackPort::togglePlayPause,
-                                    onPrevious = playbackPort::seekToPrevious,
-                                    onNext = playbackPort::seekToNext,
-                                    onSeekTo = playbackPort::seekTo,
-                                    onVolumeChange = playbackPort::setVolume,
-                                    onToggleShuffle = playbackPort::toggleShuffle,
-                                    onCycleRepeat = playbackPort::cycleRepeatMode,
                                     showVolumeSlider = showVolumeSlider,
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
@@ -268,7 +278,6 @@ fun ShioriWorkspaceScreen(
                                 )
                             }
                         ) {
-                            val headerHPad = if (LocalWindowMetrics.current.widthDp >= 900.dp) 36.dp else 24.dp
                             val onOpenAlbumByName: (String) -> Unit = { albumName ->
                                 albums.firstOrNull { it.name == albumName }?.let { found ->
                                     selectedArtist = null
@@ -276,270 +285,232 @@ fun ShioriWorkspaceScreen(
                                     selectedAlbum = found
                                 }
                             }
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                val inDetail = selectedAlbum != null || selectedArtist != null || activePlaylist != null
-                                if (!inDetail) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = headerHPad, end = headerHPad, top = 28.dp, bottom = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                text = labels.titleFor(selectedDestination),
-                                                fontSize = 35.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = (-0.6).sp,
-                                                color = colors.onBackground
-                                            )
-                                            if (selectedDestination != ShioriNavDestination.SETTINGS && tracks.isNotEmpty()) {
+                            val onOpenArtistByName: (String) -> Unit = { artistName ->
+                                artists.firstOrNull { it.name == artistName }?.let { found ->
+                                    selectedAlbum = null
+                                    selectedPlaylistId = null
+                                    selectedArtist = found
+                                }
+                            }
+
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                CompositionLocalProvider(LocalStablePaneWidthDp provides maxWidth) {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        if (!errorBanner.isNullOrBlank()) {
+                                            val errShape = remember { FlamingoRoundedCornerShape(12.dp) }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                                                    .clip(errShape)
+                                                    .background(colors.primary.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                            ) {
                                                 Text(
-                                                    text = strings.tracksSummaryFormat(tracks.size, albums.size, artists.size),
-                                                    fontSize = 13.5.sp,
-                                                    color = colors.textSecondary
+                                                    text = errorBanner,
+                                                    color = colors.primary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium
                                                 )
                                             }
                                         }
-                                        if (headerActions != null && selectedDestination != ShioriNavDestination.SETTINGS) {
-                                            headerActions()
-                                        }
-                                    }
-                                }
 
-                                if (!errorBanner.isNullOrBlank()) {
-                                    val errShape = remember { FlamingoRoundedCornerShape(12.dp) }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = headerHPad, vertical = 4.dp)
-                                            .clip(errShape)
-                                            .background(colors.primary.copy(alpha = 0.14f))
-                                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                                    ) {
-                                        Text(
-                                            text = errorBanner,
-                                            color = colors.primary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                }
-
-                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                    val activeAlbum = selectedAlbum
-                                    val activeArtist = selectedArtist
-                                    when {
-                                        activeAlbum != null -> {
-                                            val albumTracks = remember(tracks, activeAlbum.name) {
-                                                LibraryAggregator.tracksForAlbum(tracks, activeAlbum.name)
-                                            }
-                                            SharedAlbumDetailView(
-                                                album = activeAlbum,
-                                                tracks = albumTracks,
-                                                currentTrackUri = playbackState.currentTrack?.uri,
-                                                favoriteUris = favoriteUris,
-                                                playlists = playlists,
-                                                onBack = { selectedAlbum = null },
-                                                onPlayTrack = playbackPort::playTrack,
-                                                onShuffleAlbum = playbackPort::playQueueShuffled,
-                                                onToggleFavorite = onToggleFavorite,
-                                                onPlayNext = playbackPort::enqueueNext,
-                                                onAddToQueue = playbackPort::addToQueue,
-                                                onAddToPlaylist = onAddToPlaylist
-                                            )
-                                        }
-
-                                        activeArtist != null -> {
-                                            val artistTracks = remember(tracks, activeArtist.name) {
-                                                LibraryAggregator.tracksForArtist(tracks, activeArtist.name)
-                                            }
-                                            SharedArtistDetailView(
-                                                artist = activeArtist,
-                                                tracks = artistTracks,
-                                                currentTrackUri = playbackState.currentTrack?.uri,
-                                                favoriteUris = favoriteUris,
-                                                playlists = playlists,
-                                                onBack = { selectedArtist = null },
-                                                onPlayTrack = playbackPort::playTrack,
-                                                onShuffleArtist = playbackPort::playQueueShuffled,
-                                                onToggleFavorite = onToggleFavorite,
-                                                onPlayNext = playbackPort::enqueueNext,
-                                                onAddToQueue = playbackPort::addToQueue,
-                                                onAddToPlaylist = onAddToPlaylist,
-                                                onOpenAlbumByName = onOpenAlbumByName
-                                            )
-                                        }
-
-                                        activePlaylist != null -> {
-                                            val playlistTracks = remember(tracks, playlists, activePlaylist.id) {
-                                                libraryPort.tracksForPlaylist(activePlaylist.id)
-                                            }
-                                            SharedPlaylistDetailView(
-                                                playlist = activePlaylist,
-                                                tracks = playlistTracks,
-                                                currentTrackUri = playbackState.currentTrack?.uri,
-                                                favoriteUris = favoriteUris,
-                                                onBack = { selectedPlaylistId = null },
-                                                onPlayTrack = playbackPort::playTrack,
-                                                onShufflePlaylist = playbackPort::playQueueShuffled,
-                                                onToggleFavorite = onToggleFavorite,
-                                                onPlayNext = playbackPort::enqueueNext,
-                                                onAddToQueue = playbackPort::addToQueue,
-                                                onOpenAlbumByName = onOpenAlbumByName,
-                                                onRemoveTrack = { uri ->
-                                                    scope.launch { libraryPort.removeTrackFromPlaylist(activePlaylist.id, uri) }
-                                                }
-                                            )
-                                        }
-
-                                        selectedDestination == ShioriNavDestination.HOME -> SharedHomeView(
-                                            tracks = tracks,
-                                            albums = albums,
-                                            recentlyPlayed = recentlyPlayed,
-                                            currentTrackUri = playbackState.currentTrack?.uri,
-                                            onPlayTrack = playbackPort::playTrack,
-                                            onOpenAlbum = { selectedAlbum = it },
-                                            onOpenRecentlyPlayed = { selectedDestination = ShioriNavDestination.RECENTLY_PLAYED },
-                                            onOpenAllAlbums = { selectedDestination = ShioriNavDestination.ALBUMS },
-                                            emptyState = emptyState
-                                        )
-
-                                        selectedDestination == ShioriNavDestination.ALL_SONGS -> SharedSongsView(
-                                            tracks = sortedAndFilteredSongs,
-                                            searchQuery = songsQuery,
-                                            onSearchQueryChange = { songsQuery = it },
-                                            sortOrder = settings.songSortOrder,
-                                            sortDescending = settings.sortDescending,
-                                            onSelectSort = { order ->
-                                                scope.launch {
-                                                    settingsPort.update { cur ->
-                                                        if (cur.songSortOrder == order) {
-                                                            cur.copy(sortDescending = !cur.sortDescending)
-                                                        } else {
-                                                            cur.copy(songSortOrder = order, sortDescending = false)
-                                                        }
+                                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                            val activeAlbum = selectedAlbum
+                                            val activeArtist = selectedArtist
+                                            when {
+                                                activeAlbum != null -> {
+                                                    val albumTracks = remember(tracks, activeAlbum.name) {
+                                                        LibraryAggregator.tracksForAlbum(tracks, activeAlbum.name)
                                                     }
-                                                }
-                                            },
-                                            currentTrackUri = playbackState.currentTrack?.uri,
-                                            favoriteUris = favoriteUris,
-                                            playlists = playlists,
-                                            onPlayTrack = playbackPort::playTrack,
-                                            onShuffleAll = playbackPort::playQueueShuffled,
-                                            onToggleFavorite = onToggleFavorite,
-                                            onPlayNext = playbackPort::enqueueNext,
-                                            onAddToQueue = playbackPort::addToQueue,
-                                            onAddToPlaylist = onAddToPlaylist,
-                                            onOpenAlbumByName = onOpenAlbumByName,
-                                            emptyState = emptyState
-                                        )
-
-                                        selectedDestination == ShioriNavDestination.ALBUMS -> SharedAlbumsGridView(
-                                            albums = albums,
-                                            onAlbumClick = { selectedAlbum = it },
-                                            onQuickPlayAlbum = { album ->
-                                                val albumTracks = LibraryAggregator.tracksForAlbum(tracks, album.name)
-                                                albumTracks.firstOrNull()?.let { playbackPort.playTrack(it, albumTracks) }
-                                            },
-                                            emptyState = emptyState
-                                        )
-
-                                        selectedDestination == ShioriNavDestination.ARTISTS -> SharedArtistsGridView(
-                                            artists = artists,
-                                            onArtistClick = { selectedArtist = it },
-                                            emptyState = emptyState
-                                        )
-
-                                        selectedDestination == ShioriNavDestination.PLAYLISTS -> SharedPlaylistsView(
-                                            playlists = playlists,
-                                            onOpenPlaylist = { selectedPlaylistId = it.id },
-                                            onCreatePlaylist = { name ->
-                                                scope.launch { libraryPort.createPlaylist(name) }
-                                            },
-                                            onRenamePlaylist = { id, name ->
-                                                scope.launch { libraryPort.renamePlaylist(id, name) }
-                                            },
-                                            onDeletePlaylist = { id ->
-                                                scope.launch { libraryPort.deletePlaylist(id) }
-                                            }
-                                        )
-
-                                        selectedDestination == ShioriNavDestination.FAVORITES -> SharedSongsView(
-                                            tracks = favoriteTracks,
-                                            searchQuery = favoritesQuery,
-                                            onSearchQueryChange = { favoritesQuery = it },
-                                            sortOrder = settings.songSortOrder,
-                                            sortDescending = settings.sortDescending,
-                                            onSelectSort = { order ->
-                                                scope.launch {
-                                                    settingsPort.update { cur ->
-                                                        if (cur.songSortOrder == order) {
-                                                            cur.copy(sortDescending = !cur.sortDescending)
-                                                        } else {
-                                                            cur.copy(songSortOrder = order, sortDescending = false)
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            currentTrackUri = playbackState.currentTrack?.uri,
-                                            favoriteUris = favoriteUris,
-                                            playlists = playlists,
-                                            onPlayTrack = playbackPort::playTrack,
-                                            onShuffleAll = playbackPort::playQueueShuffled,
-                                            onToggleFavorite = onToggleFavorite,
-                                            onPlayNext = playbackPort::enqueueNext,
-                                            onAddToQueue = playbackPort::addToQueue,
-                                            onAddToPlaylist = onAddToPlaylist,
-                                            onOpenAlbumByName = onOpenAlbumByName,
-                                            emptyState = {
-                                                Box(
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = strings.favoritesEmpty,
-                                                        fontSize = 15.sp,
-                                                        color = colors.textSecondary
+                                                    AlbumDetailContent(
+                                                        albumName = activeAlbum.name,
+                                                        tracks = albumTracks,
+                                                        currentTrackUri = playbackState.currentTrack?.uri,
+                                                        onBack = { selectedAlbum = null },
+                                                        onPlayTrack = playbackPort::playTrack,
+                                                        onPlayShuffled = playbackPort::playQueueShuffled,
+                                                        onOpenArtist = onOpenArtistByName
                                                     )
                                                 }
-                                            }
-                                        )
 
-                                        selectedDestination == ShioriNavDestination.RECENTLY_PLAYED -> SharedSongsView(
-                                            tracks = filteredRecent,
-                                            searchQuery = recentQuery,
-                                            onSearchQueryChange = { recentQuery = it },
-                                            sortOrder = settings.songSortOrder,
-                                            sortDescending = settings.sortDescending,
-                                            onSelectSort = {},
-                                            showSortBar = false,
-                                            currentTrackUri = playbackState.currentTrack?.uri,
-                                            favoriteUris = favoriteUris,
-                                            playlists = playlists,
-                                            onPlayTrack = playbackPort::playTrack,
-                                            onShuffleAll = playbackPort::playQueueShuffled,
-                                            onToggleFavorite = onToggleFavorite,
-                                            onPlayNext = playbackPort::enqueueNext,
-                                            onAddToQueue = playbackPort::addToQueue,
-                                            onAddToPlaylist = onAddToPlaylist,
-                                            onOpenAlbumByName = onOpenAlbumByName,
-                                            emptyState = {
-                                                Box(
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = strings.recentEmpty,
-                                                        fontSize = 15.sp,
-                                                        color = colors.textSecondary
+                                                activeArtist != null -> {
+                                                    val artistTracks = remember(tracks, activeArtist.name) {
+                                                        LibraryAggregator.tracksForArtist(tracks, activeArtist.name)
+                                                    }
+                                                    ArtistDetailContent(
+                                                        artistName = activeArtist.name,
+                                                        tracks = artistTracks,
+                                                        currentTrackUri = playbackState.currentTrack?.uri,
+                                                        onBack = { selectedArtist = null },
+                                                        onPlayTrack = playbackPort::playTrack,
+                                                        onPlayShuffled = playbackPort::playQueueShuffled
                                                     )
                                                 }
-                                            }
-                                        )
 
-                                        selectedDestination == ShioriNavDestination.SETTINGS -> settingsContent()
+                                                activePlaylist != null -> {
+                                                    val playlistTracks = remember(tracks, playlists, activePlaylist.id) {
+                                                        libraryPort.tracksForPlaylist(activePlaylist.id)
+                                                    }
+                                                    TrackListContent(
+                                                        title = activePlaylist.name,
+                                                        tracks = playlistTracks,
+                                                        currentTrackUri = playbackState.currentTrack?.uri,
+                                                        onBack = { selectedPlaylistId = null },
+                                                        enableSort = false,
+                                                        favoriteUris = favoriteUris,
+                                                        playlists = playlists,
+                                                        onPlayTrack = { track, queue, _, _ ->
+                                                            playbackPort.playTrack(track, queue)
+                                                        },
+                                                        onPlayShuffled = playbackPort::playQueueShuffled,
+                                                        onRemoveFromPlaylist = { uri ->
+                                                            scope.launch {
+                                                                libraryPort.removeTrackFromPlaylist(activePlaylist.id, uri)
+                                                            }
+                                                        },
+                                                        onToggleFavorite = onToggleFavorite,
+                                                        onPlayNext = playbackPort::enqueueNext,
+                                                        onAddToQueue = playbackPort::addToQueue,
+                                                        onOpenAlbum = onOpenAlbumByName,
+                                                        emptyText = strings.playlistNoTracks
+                                                    )
+                                                }
+
+                                                selectedDestination == ShioriNavDestination.HOME -> HomeContent(
+                                                    recommendations = recommendations,
+                                                    recentTracks = recentlyPlayed,
+                                                    listenHistoryEnabled = settings.listenHistoryEnabled,
+                                                    isScanning = isScanning,
+                                                    hasTracks = tracks.isNotEmpty(),
+                                                    onRefreshRecommendations = { recommendationSeed++ },
+                                                    onPlayTrack = playbackPort::playTrack,
+                                                    onOpenRecentlyPlayed = {
+                                                        selectedDestination = ShioriNavDestination.RECENTLY_PLAYED
+                                                    },
+                                                    emptyState = emptyState
+                                                )
+
+                                                selectedDestination == ShioriNavDestination.ALL_SONGS -> TrackListContent(
+                                                    title = strings.navSongs,
+                                                    tracks = sortedSongs,
+                                                    currentTrackUri = playbackState.currentTrack?.uri,
+                                                    enableSort = true,
+                                                    sortOrder = settings.songSortOrder,
+                                                    sortDescending = settings.sortDescending,
+                                                    onSelectSortOrder = { order ->
+                                                        scope.launch {
+                                                            settingsPort.update { it.copy(songSortOrder = order) }
+                                                        }
+                                                    },
+                                                    onSelectSortDescending = { desc ->
+                                                        scope.launch {
+                                                            settingsPort.update { it.copy(sortDescending = desc) }
+                                                        }
+                                                    },
+                                                    favoriteUris = favoriteUris,
+                                                    playlists = playlists,
+                                                    onPlayTrack = { track, queue, allTracks, fromSearch ->
+                                                        val effective = if (fromSearch && settings.searchResultNotAsPlaylist) {
+                                                            allTracks
+                                                        } else {
+                                                            queue
+                                                        }
+                                                        playbackPort.playTrack(track, effective)
+                                                    },
+                                                    onPlayShuffled = playbackPort::playQueueShuffled,
+                                                    onToggleFavorite = onToggleFavorite,
+                                                    onPlayNext = playbackPort::enqueueNext,
+                                                    onAddToQueue = playbackPort::addToQueue,
+                                                    onAddToPlaylist = onAddToPlaylist,
+                                                    onOpenAlbum = onOpenAlbumByName,
+                                                    emptyState = emptyState
+                                                )
+
+                                                selectedDestination == ShioriNavDestination.ALBUMS -> AlbumsContent(
+                                                    albums = albums,
+                                                    onAlbumClick = { selectedAlbum = it },
+                                                    emptyState = emptyState
+                                                )
+
+                                                selectedDestination == ShioriNavDestination.ARTISTS -> ArtistsContent(
+                                                    artists = artists,
+                                                    onArtistClick = { selectedArtist = it },
+                                                    emptyState = emptyState
+                                                )
+
+                                                selectedDestination == ShioriNavDestination.PLAYLISTS -> PlaylistsContent(
+                                                    playlists = playlists,
+                                                    favoriteCount = favoriteTracks.size,
+                                                    onOpenFavorites = {
+                                                        selectedDestination = ShioriNavDestination.FAVORITES
+                                                    },
+                                                    onOpenPlaylist = { selectedPlaylistId = it.id },
+                                                    onCreatePlaylist = { name ->
+                                                        scope.launch { libraryPort.createPlaylist(name) }
+                                                    },
+                                                    onRenamePlaylist = { id, name ->
+                                                        scope.launch { libraryPort.renamePlaylist(id, name) }
+                                                    },
+                                                    onDeletePlaylist = { id ->
+                                                        scope.launch { libraryPort.deletePlaylist(id) }
+                                                    }
+                                                )
+
+                                                selectedDestination == ShioriNavDestination.FAVORITES -> TrackListContent(
+                                                    title = strings.navFavorites,
+                                                    tracks = favoriteTracks,
+                                                    currentTrackUri = playbackState.currentTrack?.uri,
+                                                    enableSort = true,
+                                                    sortOrder = settings.songSortOrder,
+                                                    sortDescending = settings.sortDescending,
+                                                    onSelectSortOrder = { order ->
+                                                        scope.launch {
+                                                            settingsPort.update { it.copy(songSortOrder = order) }
+                                                        }
+                                                    },
+                                                    onSelectSortDescending = { desc ->
+                                                        scope.launch {
+                                                            settingsPort.update { it.copy(sortDescending = desc) }
+                                                        }
+                                                    },
+                                                    isFavoritesScreen = true,
+                                                    favoriteUris = favoriteUris,
+                                                    playlists = playlists,
+                                                    onPlayTrack = { track, queue, _, _ ->
+                                                        playbackPort.playTrack(track, queue)
+                                                    },
+                                                    onPlayShuffled = playbackPort::playQueueShuffled,
+                                                    onToggleFavorite = onToggleFavorite,
+                                                    onPlayNext = playbackPort::enqueueNext,
+                                                    onAddToQueue = playbackPort::addToQueue,
+                                                    onAddToPlaylist = onAddToPlaylist,
+                                                    onOpenAlbum = onOpenAlbumByName,
+                                                    emptyText = strings.favoritesEmpty
+                                                )
+
+                                                selectedDestination == ShioriNavDestination.RECENTLY_PLAYED -> TrackListContent(
+                                                    title = strings.navRecentlyPlayed,
+                                                    tracks = recentlyPlayed,
+                                                    currentTrackUri = playbackState.currentTrack?.uri,
+                                                    enableSort = false,
+                                                    favoriteUris = favoriteUris,
+                                                    playlists = playlists,
+                                                    onPlayTrack = { track, queue, _, _ ->
+                                                        playbackPort.playTrack(track, queue)
+                                                    },
+                                                    onPlayShuffled = playbackPort::playQueueShuffled,
+                                                    onToggleFavorite = onToggleFavorite,
+                                                    onPlayNext = playbackPort::enqueueNext,
+                                                    onAddToQueue = playbackPort::addToQueue,
+                                                    onAddToPlaylist = onAddToPlaylist,
+                                                    onOpenAlbum = onOpenAlbumByName,
+                                                    emptyText = strings.recentEmpty
+                                                )
+
+                                                selectedDestination == ShioriNavDestination.SETTINGS -> settingsContent()
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -552,41 +523,15 @@ fun ShioriWorkspaceScreen(
                             exit = slideOutVertically(ShioriMotion.lyricalTween(420)) { it / 5 } +
                                 fadeOut(ShioriMotion.lyricalTween(380))
                         ) {
-                            val currentUri = playbackState.currentTrack?.uri
-                            ShioriSharedNowPlayingView(
+                            LocalPositionNowPlayingOverlay(
+                                playbackPort = playbackPort,
                                 state = playbackState,
-                                positionMs = positionMs,
                                 settings = settings,
-                                isFavorite = currentUri != null && currentUri in favoriteUris,
-                                onToggleFavorite = {
-                                    if (currentUri != null) onToggleFavorite(currentUri)
-                                },
+                                favoriteUris = favoriteUris,
+                                onToggleFavorite = onToggleFavorite,
                                 onCollapse = { nowPlayingExpanded = false },
-                                onTogglePlayPause = playbackPort::togglePlayPause,
-                                onPrevious = playbackPort::seekToPrevious,
-                                onNext = playbackPort::seekToNext,
-                                onSeekTo = playbackPort::seekTo,
-                                onVolumeChange = playbackPort::setVolume,
-                                onToggleShuffle = playbackPort::toggleShuffle,
-                                onCycleRepeat = playbackPort::cycleRepeatMode,
-                                onSkipToQueueIndex = playbackPort::skipToQueueIndex,
-                                onRemoveFromQueue = playbackPort::removeFromQueue,
-                                onToggleRuby = {
-                                    scope.launch {
-                                        settingsPort.update { it.copy(lyricFuriganaEnabled = !it.lyricFuriganaEnabled) }
-                                    }
-                                },
-                                onToggleTranslation = {
-                                    scope.launch {
-                                        settingsPort.update { it.copy(nowPlayingTranslation = !it.nowPlayingTranslation) }
-                                    }
-                                },
-                                onToggleVerticalCjk = {
-                                    scope.launch {
-                                        settingsPort.update {
-                                            it.copy(landscapeVerticalCjkEnabled = !it.landscapeVerticalCjkEnabled)
-                                        }
-                                    }
+                                onUpdateSettings = { transform ->
+                                    scope.launch { settingsPort.update(transform) }
                                 },
                                 showVolumeSlider = showVolumeSlider
                             )
@@ -596,4 +541,80 @@ fun ShioriWorkspaceScreen(
             }
         }
     }
+}
+
+/**
+ * Isolates high-frequency `positionMs` (40ms ticks) inside the floating mini-player scope
+ * so the sidebar and library lists never recompose on playback progress ticks.
+ */
+@Composable
+private fun LocalPositionMiniPlayerBar(
+    playbackPort: PlaybackPort,
+    state: com.asahi.shiori.playback.SharedPlaybackState,
+    onExpandNowPlaying: () -> Unit,
+    showVolumeSlider: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val positionMs by playbackPort.positionMs.collectAsState()
+    ShioriFloatingPlayerBar(
+        state = state,
+        positionMs = positionMs,
+        onExpandNowPlaying = onExpandNowPlaying,
+        onTogglePlayPause = playbackPort::togglePlayPause,
+        onPrevious = playbackPort::seekToPrevious,
+        onNext = playbackPort::seekToNext,
+        onSeekTo = playbackPort::seekTo,
+        onVolumeChange = playbackPort::setVolume,
+        onToggleShuffle = playbackPort::toggleShuffle,
+        onCycleRepeat = playbackPort::cycleRepeatMode,
+        showVolumeSlider = showVolumeSlider,
+        modifier = modifier
+    )
+}
+
+/**
+ * Isolates high-frequency `positionMs` inside the NowPlaying overlay scope.
+ */
+@Composable
+private fun LocalPositionNowPlayingOverlay(
+    playbackPort: PlaybackPort,
+    state: com.asahi.shiori.playback.SharedPlaybackState,
+    settings: com.asahi.shiori.domain.model.AppSettings,
+    favoriteUris: Set<String>,
+    onToggleFavorite: (String) -> Unit,
+    onCollapse: () -> Unit,
+    onUpdateSettings: ((com.asahi.shiori.domain.model.AppSettings) -> com.asahi.shiori.domain.model.AppSettings) -> Unit,
+    showVolumeSlider: Boolean
+) {
+    val positionMs by playbackPort.positionMs.collectAsState()
+    val currentUri = state.currentTrack?.uri
+    ShioriSharedNowPlayingView(
+        state = state,
+        positionMs = positionMs,
+        settings = settings,
+        isFavorite = currentUri != null && currentUri in favoriteUris,
+        onToggleFavorite = {
+            if (currentUri != null) onToggleFavorite(currentUri)
+        },
+        onCollapse = onCollapse,
+        onTogglePlayPause = playbackPort::togglePlayPause,
+        onPrevious = playbackPort::seekToPrevious,
+        onNext = playbackPort::seekToNext,
+        onSeekTo = playbackPort::seekTo,
+        onVolumeChange = playbackPort::setVolume,
+        onToggleShuffle = playbackPort::toggleShuffle,
+        onCycleRepeat = playbackPort::cycleRepeatMode,
+        onSkipToQueueIndex = playbackPort::skipToQueueIndex,
+        onRemoveFromQueue = playbackPort::removeFromQueue,
+        onToggleRuby = {
+            onUpdateSettings { it.copy(lyricFuriganaEnabled = !it.lyricFuriganaEnabled) }
+        },
+        onToggleTranslation = {
+            onUpdateSettings { it.copy(nowPlayingTranslation = !it.nowPlayingTranslation) }
+        },
+        onToggleVerticalCjk = {
+            onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = !it.landscapeVerticalCjkEnabled) }
+        },
+        showVolumeSlider = showVolumeSlider
+    )
 }

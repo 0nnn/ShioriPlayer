@@ -43,8 +43,11 @@ kotlin {
         if (!desktopOnly) {
             val androidMain by getting {
                 dependencies {
+                    implementation(project(":overscroll_core"))
                     implementation(libs.androidx.core.ktx)
                     implementation(libs.coil.compose)
+                    implementation(libs.haze)
+                    implementation(libs.haze.materials)
                 }
             }
         }

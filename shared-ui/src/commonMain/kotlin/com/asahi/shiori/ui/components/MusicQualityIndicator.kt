@@ -22,20 +22,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.R
 import com.asahi.shiori.domain.model.AudioQuality
 import com.asahi.shiori.ui.components.effects.overlayEffect
+import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 
+/**
+ * Unified Shiori audio quality indicator shared across Android, DeX, and Desktop.
+ * Uses the authentic Dolby Atmos and Lossless vector geometry from [ShioriNowPlayingIcons].
+ */
 @Composable
 fun MusicQualityIndicator(
     quality: AudioQuality,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalShioriStrings.current
     val showDetail = quality.isDolby || quality.isHiRes || quality.isLossless
     AnimatedVisibility(
         visible = showDetail,
@@ -50,7 +53,7 @@ fun MusicQualityIndicator(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.ic_nowplaying_dolby_atmos),
+                        imageVector = ShioriNowPlayingIcons.DolbyAtmos,
                         contentDescription = "Dolby Atmos",
                         tint = Color.White,
                         modifier = Modifier
@@ -61,9 +64,9 @@ fun MusicQualityIndicator(
                 }
             } else {
                 val badgeText = if (quality.isHiRes) {
-                    stringResource(id = R.string.music_quality_hires)
+                    strings.qualityHiRes
                 } else {
-                    stringResource(id = R.string.music_quality_lossless)
+                    strings.qualityLossless
                 }
                 Box(
                     modifier = Modifier
@@ -80,7 +83,7 @@ fun MusicQualityIndicator(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.ic_quality_lossless),
+                            imageVector = ShioriNowPlayingIcons.QualityLossless,
                             contentDescription = badgeText,
                             tint = Color.White.copy(alpha = 0.84f),
                             modifier = Modifier.height(9.5.dp)

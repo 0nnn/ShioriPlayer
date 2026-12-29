@@ -1,5 +1,7 @@
 package com.asahi.shiori.domain.model
 
+import kotlinx.serialization.Serializable
+
 object DisplayDefaults {
     const val UNKNOWN_ARTIST = "Unknown Artist"
     const val UNKNOWN_TITLE = "Unknown Work"
@@ -40,6 +42,7 @@ object TrackArtists {
  * and Desktop (Windows / Linux). URIs are stored as normalized string identifiers
  * (`content://...` on Android, `file:///...` or absolute paths on Desktop).
  */
+@Serializable
 data class MediaTrack(
     val id: String,
     val uri: String,
@@ -107,6 +110,7 @@ data class PlayHistoryEntry(
     val playedAtMs: Long
 )
 
+@Serializable
 data class AudioQuality(
     val bitrateKbps: Int = 0,
     val sampleRateHz: Int = 0,

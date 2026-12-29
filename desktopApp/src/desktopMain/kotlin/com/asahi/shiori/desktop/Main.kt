@@ -78,7 +78,14 @@ fun main() = application {
     val appScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
     val settingsStore = remember { DesktopSettingsStore() }
     val scanner = remember { DesktopAudioScanner() }
-    val libraryRepo = remember { DesktopLibraryRepository(settingsStore, scanner, appScope) }
+    val libraryRepo = remember {
+        DesktopLibraryRepository(
+            settingsStore = settingsStore,
+            scanner = scanner,
+            scope = appScope,
+            indexCacheFile = DesktopAppPaths.libraryIndexFile
+        )
+    }
     val audioEngine = remember { DesktopAudioEngine() }
     val playbackController = remember {
         DesktopPlaybackController(audioEngine, scanner, libraryRepo, settingsStore, appScope)
@@ -178,7 +185,6 @@ fun ShioriDesktopApp(
     val scope = rememberCoroutineScope()
     val persistedConfig by settingsStore.config.collectAsState()
     val appSettings by settingsStore.settings.collectAsState()
-    val isScanning by libraryRepo.isScanning.collectAsState()
     val lastError by playbackController.lastError.collectAsState()
     val language = remember(persistedConfig.appLanguage) {
         ShioriLanguage.fromStored(persistedConfig.appLanguage)
@@ -203,16 +209,6 @@ fun ShioriDesktopApp(
         language = language,
         errorBanner = lastError,
         showVolumeSlider = true,
-        headerActions = {
-            val strings = LocalShioriStrings.current
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DesktopActionChip(label = strings.actionAddFolder, emphasized = true, onClick = pickFolderAction)
-                DesktopActionChip(
-                    label = if (isScanning) strings.actionScanning else strings.actionRescan,
-                    onClick = { scope.launch { libraryRepo.refreshLibrary() } }
-                )
-            }
-        },
         emptyState = {
             DesktopEmptyLibraryCard(onAddFolder = pickFolderAction)
         },

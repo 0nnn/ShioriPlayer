@@ -50,6 +50,9 @@ object DesktopAppPaths {
     val settingsFile: File
         get() = File(configDir, "settings.json")
 
+    val libraryIndexFile: File
+        get() = File(cacheDir, "library_index.json")
+
     fun defaultMusicFolders(): List<String> {
         val candidates = listOf(
             File(userHome, "Music"),

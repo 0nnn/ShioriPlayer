@@ -17,23 +17,49 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
+
+@Serializable
+private data class DesktopLibraryCacheSnapshot(
+    val version: Int = 1,
+    val folders: List<String> = emptyList(),
+    val excludeUnderOneMinute: Boolean = false,
+    val tracks: List<ScannedDesktopTrack> = emptyList()
+)
 
 /**
  * Desktop local music library repository implementing [LibraryPort].
- * Scans configured local directories with [DesktopAudioScanner] and computes albums, artists,
- * folders, and search results through shared-core [LibraryAggregator].
+ * Hydrates instantly from a local JSON index cache on startup, then reconciles configured
+ * directories asynchronously with [DesktopAudioScanner] and shared-core [LibraryAggregator].
  */
 class DesktopLibraryRepository(
     private val settingsStore: DesktopSettingsStore,
     private val scanner: DesktopAudioScanner,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    private val indexCacheFile: File? = null
 ) : LibraryPort {
+
+    private val cacheJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     private val _allScanned = MutableStateFlow<List<ScannedDesktopTrack>>(emptyList())
     private val _isScanning = MutableStateFlow(false)
     override val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    init {
+        if (indexCacheFile != null) {
+            scope.launch(Dispatchers.IO) {
+                loadCacheIntoState(indexCacheFile)
+            }
+        }
+    }
 
     val qualityByUri: StateFlow<Map<String, AudioQuality>> = _allScanned
         .map { list -> list.associate { it.track.uri to it.quality } }
@@ -104,9 +130,45 @@ class DesktopLibraryRepository(
                 excludeUnderOneMinute = cfg.excludeUnderOneMinute
             )
             _allScanned.value = scanned
+            indexCacheFile?.let { file ->
+                saveCacheSnapshot(
+                    file = file,
+                    snapshot = DesktopLibraryCacheSnapshot(
+                        folders = cfg.musicFolders,
+                        excludeUnderOneMinute = cfg.excludeUnderOneMinute,
+                        tracks = scanned
+                    )
+                )
+            }
             scanned.size
         } finally {
             _isScanning.value = false
+        }
+    }
+
+    private fun loadCacheIntoState(file: File) {
+        if (!file.exists() || !file.isFile) return
+        val snapshot = runCatching {
+            cacheJson.decodeFromString<DesktopLibraryCacheSnapshot>(file.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return
+        val cfg = settingsStore.config.value
+        if (snapshot.folders != cfg.musicFolders || snapshot.excludeUnderOneMinute != cfg.excludeUnderOneMinute) {
+            return
+        }
+        if (_allScanned.value.isEmpty() && snapshot.tracks.isNotEmpty()) {
+            _allScanned.value = snapshot.tracks
+        }
+    }
+
+    private fun saveCacheSnapshot(file: File, snapshot: DesktopLibraryCacheSnapshot) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(cacheJson.encodeToString(snapshot), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(cacheJson.encodeToString(snapshot), Charsets.UTF_8)
+                tmp.delete()
+            }
         }
     }
 

@@ -9,6 +9,7 @@ import com.asahi.shiori.domain.model.TrackArtists
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.lyrics.parser.LyricParser
 import com.asahi.shiori.lyrics.parser.RedundantRubyCleaner
+import kotlinx.serialization.Serializable
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
@@ -19,6 +20,7 @@ import java.util.logging.Level
 import java.util.logging.Logger
 import javax.sound.sampled.AudioSystem
 
+@Serializable
 data class ScannedDesktopTrack(
     val track: MediaTrack,
     val quality: AudioQuality

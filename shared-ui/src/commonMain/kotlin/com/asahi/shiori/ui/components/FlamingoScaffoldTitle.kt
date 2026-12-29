@@ -20,15 +20,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -58,33 +54,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.R
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import com.asahi.shiori.ui.theme.LocalTopTabBarActive
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import com.asahi.shiori.ui.theme.ShioriWindowMetrics
-import com.cormor.overscroll.core.overScrollVertical
-import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
-import dev.chrisbanes.haze.materials.HazeMaterials
 
 /**
- * Dynamic bottom inset (mini-player + bottom navigation bar height + nav bar inset)
- * provided by `NowPlayingSheet`. Already includes system navigation bar height.
+ * Dynamic bottom inset (mini-player + bottom navigation bar height + nav bar inset).
  */
 val LocalBottomBarInset = compositionLocalOf { 0.dp }
 
 /**
- * Whether frosted Haze blur effects are enabled for top/bottom bars.
+ * Whether frosted bar blur effects are enabled for top/bottom bars.
  */
 val LocalBarBlurEnabled = compositionLocalOf { false }
 
@@ -130,10 +116,10 @@ fun FlamingoListScreen(
     listState: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit
 ) {
-    val hazeState = remember(title) { HazeState() }
+    val blurState = rememberPlatformBarBlurState(title)
     val barBlurEnabled = LocalBarBlurEnabled.current
     val bottomInset = bottomPadding ?: LocalBottomBarInset.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = platformStatusBarTopPadding()
     val metrics = LocalWindowMetrics.current
     val isSecondary = onBack != null
     val contentTopPadding = adaptiveContentTopPadding(metrics, isSecondary, compactHeader)
@@ -162,15 +148,15 @@ fun FlamingoListScreen(
     ) {
         LazyColumn(
             state = listState,
-            flingBehavior = rememberOverscrollFlingBehavior { listState },
+            flingBehavior = rememberPlatformOverscrollFlingBehavior { listState },
             contentPadding = PaddingValues(
                 top = contentTopPadding,
                 bottom = bottomInset
             ),
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (barBlurEnabled) Modifier.hazeSource(hazeState) else Modifier)
-                .overScrollVertical()
+                .platformBarBlurSource(blurState, barBlurEnabled)
+                .platformOverScrollVertical()
         ) {
             if (compactHeader) {
                 item(key = "__flamingo_compact_spacer__") {
@@ -212,7 +198,7 @@ fun FlamingoListScreen(
             showSmallTitle = showSmallTitle,
             showBackdrop = showBackdrop,
             surfaceColor = backgroundColor,
-            hazeState = hazeState
+            blurState = blurState
         )
     }
 }
@@ -236,10 +222,10 @@ fun FlamingoGridScreen(
     gridState: LazyGridState = rememberLazyGridState(),
     content: LazyGridScope.() -> Unit
 ) {
-    val hazeState = remember(title) { HazeState() }
+    val blurState = rememberPlatformBarBlurState(title)
     val barBlurEnabled = LocalBarBlurEnabled.current
     val bottomInset = bottomPadding ?: LocalBottomBarInset.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = platformStatusBarTopPadding()
     val metrics = LocalWindowMetrics.current
     val isSecondary = onBack != null
     val contentTopPadding = adaptiveContentTopPadding(metrics, isSecondary, compactHeader = false)
@@ -259,7 +245,7 @@ fun FlamingoGridScreen(
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns.coerceAtLeast(1)),
             state = gridState,
-            flingBehavior = rememberOverscrollFlingBehavior { gridState },
+            flingBehavior = rememberPlatformOverscrollFlingBehavior { gridState },
             horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
             verticalArrangement = Arrangement.spacedBy(verticalSpacing),
             contentPadding = PaddingValues(
@@ -270,8 +256,8 @@ fun FlamingoGridScreen(
             ),
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (barBlurEnabled) Modifier.hazeSource(hazeState) else Modifier)
-                .overScrollVertical()
+                .platformBarBlurSource(blurState, barBlurEnabled)
+                .platformOverScrollVertical()
         ) {
             item(
                 key = "__flamingo_grid_header__",
@@ -308,7 +294,7 @@ fun FlamingoGridScreen(
             showSmallTitle = showSmallTitle,
             showBackdrop = showSmallTitle,
             surfaceColor = backgroundColor,
-            hazeState = hazeState
+            blurState = blurState
         )
     }
 }
@@ -329,17 +315,15 @@ fun FlamingoColumnScreen(
     scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val hazeState = remember(title) { HazeState() }
+    val blurState = rememberPlatformBarBlurState(title)
     val barBlurEnabled = LocalBarBlurEnabled.current
     val bottomInset = bottomPadding ?: LocalBottomBarInset.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = platformStatusBarTopPadding()
     val metrics = LocalWindowMetrics.current
     val density = LocalDensity.current
     val headerThresholdPx = remember(density, metrics.isLandscape) {
         with(density) { (if (metrics.isLandscape) 48.dp else 72.dp).toPx() }
     }
-    // All FlamingoColumnScreen instances are settings/secondary detail screens; keeping isSecondary = true
-    // aligns master and detail baselines horizontally in two-pane Settings.
     val contentTopPadding = adaptiveContentTopPadding(metrics, isSecondary = true, compactHeader = compactHeader)
 
     val titleAlpha = remember(scrollState, headerThresholdPx) {
@@ -367,11 +351,11 @@ fun FlamingoColumnScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (barBlurEnabled) Modifier.hazeSource(hazeState) else Modifier)
-                .overScrollVertical()
+                .platformBarBlurSource(blurState, barBlurEnabled)
+                .platformOverScrollVertical()
                 .verticalScroll(
                     state = scrollState,
-                    flingBehavior = rememberOverscrollFlingBehavior { scrollState }
+                    flingBehavior = rememberPlatformOverscrollFlingBehavior { scrollState }
                 )
                 .padding(top = contentTopPadding, bottom = bottomInset),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -406,7 +390,7 @@ fun FlamingoColumnScreen(
             showSmallTitle = showSmallTitle,
             showBackdrop = showBackdrop,
             surfaceColor = backgroundColor,
-            hazeState = hazeState
+            blurState = blurState
         )
     }
 }
@@ -549,7 +533,6 @@ private fun LargeTitleItem(
  * Sole owner of top-bar Back navigation and right-bar action pills,
  * faithfully matching original Flamingo `TitleBar`.
  */
-@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 fun FlamingoTitleBar(
     title: String,
@@ -558,11 +541,11 @@ fun FlamingoTitleBar(
     showSmallTitle: State<Boolean>,
     showBackdrop: State<Boolean> = showSmallTitle,
     surfaceColor: Color = FlamingoTheme.colors.background,
-    hazeState: HazeState? = null
+    blurState: PlatformBarBlurState? = null
 ) {
     val colors = FlamingoTheme.colors
     val barBlurEnabled = LocalBarBlurEnabled.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = platformStatusBarTopPadding()
     val metrics = LocalWindowMetrics.current
     val isShortLandscape = metrics.isLandscape && metrics.heightDp < 520.dp
     val topBarHeight = adaptiveTopBarHeight(metrics)
@@ -583,19 +566,10 @@ fun FlamingoTitleBar(
             Spacer(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (barBlurEnabled && hazeState != null) {
-                            Modifier.hazeEffect(
-                                state = hazeState,
-                                style = HazeMaterials.thick(surfaceColor).copy(
-                                    blurRadius = 32.dp,
-                                    backgroundColor = surfaceColor,
-                                    tints = listOf(dev.chrisbanes.haze.HazeTint(surfaceColor.copy(alpha = 0.7f)))
-                                )
-                            )
-                        } else {
-                            Modifier.background(surfaceColor)
-                        }
+                    .platformBarBlurBackdrop(
+                        state = blurState,
+                        surfaceColor = surfaceColor,
+                        enabled = barBlurEnabled
                     )
             )
         }
@@ -625,7 +599,7 @@ fun FlamingoTitleBar(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.ic_back),
+                            imageVector = ShioriIcons.Back,
                             contentDescription = "Back",
                             modifier = Modifier.size(if (isShortLandscape) 15.dp else 17.dp),
                             tint = colors.primary
@@ -641,7 +615,7 @@ fun FlamingoTitleBar(
                         .padding(horizontal = 64.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = showSmallTitle.value && !topTabBarActive,
                         enter = fadeIn(animationSpec = tween(120, easing = EaseOut)) +
                             expandVertically(

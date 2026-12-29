@@ -65,13 +65,32 @@ object DesktopAudioMath {
  */
 class DesktopAudioEngine : AutoCloseable {
 
-    val ffmpegExecutable: String? = resolveFfmpegExecutable()
+    private val ffmpegLock = Any()
+
+    @Volatile
+    private var ffmpegResolved = false
+
+    @Volatile
+    private var cachedFfmpeg: String? = null
+
+    val ffmpegExecutable: String?
+        get() {
+            if (ffmpegResolved) return cachedFfmpeg
+            return synchronized(ffmpegLock) {
+                if (!ffmpegResolved) {
+                    cachedFfmpeg = resolveFfmpegExecutable()
+                    ffmpegResolved = true
+                }
+                cachedFfmpeg
+            }
+        }
+
     val hasFfmpeg: Boolean get() = ffmpegExecutable != null
     val backendLabel: String
-        get() = if (hasFfmpeg) {
-            "FFmpeg PCM · 48kHz Stereo"
-        } else {
-            "JavaSound Native (WAV/AIFF) · Install ffmpeg for FLAC/MP3/AAC"
+        get() = when {
+            !ffmpegResolved -> "FFmpeg / JavaSound (detecting…)"
+            cachedFfmpeg != null -> "FFmpeg PCM · 48kHz Stereo"
+            else -> "JavaSound Native (WAV/AIFF) · Install ffmpeg for FLAC/MP3/AAC"
         }
 
     private val lock = Any()
@@ -97,6 +116,12 @@ class DesktopAudioEngine : AutoCloseable {
 
     init {
         runCatching { Runtime.getRuntime().addShutdownHook(shutdownHook) }
+        Thread({
+            runCatching { ffmpegExecutable }
+        }, "shiori-ffmpeg-probe").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     fun setLinearGain(gain: Float) {
@@ -122,10 +147,10 @@ class DesktopAudioEngine : AutoCloseable {
         val thread = Thread({
             try {
                 val ext = file.extension.lowercase(Locale.ROOT)
-                val useFfmpeg = ffmpegExecutable != null
-                if (useFfmpeg) {
+                val resolvedFfmpeg = ffmpegExecutable
+                if (resolvedFfmpeg != null) {
                     streamViaFfmpeg(
-                        executable = ffmpegExecutable!!,
+                        executable = resolvedFfmpeg,
                         file = file,
                         startMs = startMs.coerceAtLeast(0L),
                         sessionId = sessionId,

@@ -50,10 +50,15 @@ import com.asahi.shiori.R
 import com.asahi.shiori.ui.components.FlamingoOptionSheet
 import com.asahi.shiori.ui.components.HomeTab
 import com.asahi.shiori.ui.components.LocalBarBlurEnabled
+import com.asahi.shiori.ui.components.LocalShioriFormFactor
+import com.asahi.shiori.ui.components.ShioriFormFactor
 import com.asahi.shiori.ui.navigation.AppDestination
 import com.asahi.shiori.ui.navigation.FlamingoNavHost
 import com.asahi.shiori.ui.nowplaying.shouldHideLandscapeSystemBars
 import com.asahi.shiori.ui.settings.ScreenCornerSetDialog
+import com.asahi.shiori.ui.strings.LocalShioriStrings
+import com.asahi.shiori.ui.strings.ShioriLanguage
+import com.asahi.shiori.ui.strings.resolveShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import com.asahi.shiori.ui.theme.ShioriWindowMetrics
@@ -228,7 +233,19 @@ fun FlamingoApp(
                         }
                     }
                 }
-                CompositionLocalProvider(LocalWindowMetrics provides windowMetrics) {
+                val shioriStrings = remember(context.resources.configuration) {
+                    resolveShioriStrings(ShioriLanguage.AUTO)
+                }
+                val formFactor = if (windowMetrics.isTablet) {
+                    ShioriFormFactor.TABLET_DEX
+                } else {
+                    ShioriFormFactor.PHONE
+                }
+                CompositionLocalProvider(
+                    LocalWindowMetrics provides windowMetrics,
+                    LocalShioriStrings provides shioriStrings,
+                    LocalShioriFormFactor provides formFactor
+                ) {
                     NowPlayingSheet(
                         currentTrack = playbackState.currentTrack,
                         isPlaying = playbackState.isPlaying,

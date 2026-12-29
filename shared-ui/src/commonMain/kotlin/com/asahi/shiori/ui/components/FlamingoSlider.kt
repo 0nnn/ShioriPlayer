@@ -3,7 +3,6 @@ package com.asahi.shiori.ui.components
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -35,17 +34,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.R
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import kotlin.math.abs
 
 /**
- * Unified Apple Music / Flamingo slider with:
+ * Unified Apple Music / Flamingo slider shared across Android, DeX, and Desktop with:
  * - horizontal touch-slop gating so vertical list scrolling is never hijacked
  * - continuous local drag state so quantized callbacks never lock the thumb
  * - `rememberUpdatedState` callbacks & cancel-safe finish handling
@@ -109,7 +105,6 @@ fun FlamingoSlider(
                                 ?: break
                             if (!change.pressed) {
                                 if (!lockedHorizontal && !cancelledByVertical) {
-                                    // Quick tap on track: jump cleanly to tapped value
                                     val frac = computeFraction(change.position.x)
                                     dragFraction = frac
                                     currentOnValueChange(currentStart + frac * currentSpan)
@@ -127,7 +122,6 @@ fun FlamingoSlider(
                             val dy = change.position.y - downPos.y
                             if (!lockedHorizontal) {
                                 if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
-                                    // Yield immediately to parent vertical scrolling
                                     cancelledByVertical = true
                                     break
                                 }
@@ -201,7 +195,6 @@ fun FlamingoSlider(
                 radius = r,
                 center = Offset(thumbX, cy)
             )
-            // Hairline border keeps white thumb legible on white Light-mode cards
             drawCircle(
                 color = Color.Black.copy(alpha = 0.10f),
                 radius = r,
@@ -222,8 +215,7 @@ fun FlamingoStepperSlider(
     enabled: Boolean = true
 ) {
     val colors = FlamingoTheme.colors
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val hapticTick = rememberPlatformHapticTick()
     val canDecrease = enabled && value > valueRange.start
     val canIncrease = enabled && value < valueRange.endInclusive
 
@@ -242,13 +234,13 @@ fun FlamingoStepperSlider(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
-                    FlamingoHaptics.tick(view, hapticEnabled)
+                    hapticTick()
                     onValueChange((value - stepAmount).coerceIn(valueRange.start, valueRange.endInclusive))
                 },
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                painter = painterResource(id = R.drawable.ic_tips_minus),
+                imageVector = ShioriIcons.TipsMinus,
                 contentDescription = "Decrease",
                 tint = colors.textSecondary,
                 modifier = Modifier
@@ -276,13 +268,13 @@ fun FlamingoStepperSlider(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
-                    FlamingoHaptics.tick(view, hapticEnabled)
+                    hapticTick()
                     onValueChange((value + stepAmount).coerceIn(valueRange.start, valueRange.endInclusive))
                 },
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                painter = painterResource(id = R.drawable.ic_tips_plus),
+                imageVector = ShioriIcons.TipsPlus,
                 contentDescription = "Increase",
                 tint = colors.textSecondary,
                 modifier = Modifier
@@ -306,8 +298,7 @@ fun FlamingoValueSlider(
     onValueClick: (() -> Unit)? = null
 ) {
     val colors = FlamingoTheme.colors
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val hapticClick = rememberPlatformHapticClick()
 
     Column(
         modifier = modifier
@@ -336,7 +327,7 @@ fun FlamingoValueSlider(
                     .then(
                         if (onValueClick != null && enabled) {
                             Modifier.clickable {
-                                FlamingoHaptics.click(view, hapticEnabled)
+                                hapticClick()
                                 onValueClick()
                             }
                         } else {
