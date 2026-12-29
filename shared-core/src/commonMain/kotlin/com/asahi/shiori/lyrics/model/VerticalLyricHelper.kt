@@ -1,17 +1,13 @@
 package com.asahi.shiori.lyrics.model
 
-import androidx.compose.runtime.Immutable
-
 /**
  * Single vertical layout unit inside a CJK tategaki lyric line.
  * All char indices refer directly to `[startCharIndex, endCharIndex)` in `LyricLine.plainText`.
  */
-@Immutable
 sealed interface VerticalUnit {
     val startCharIndex: Int
     val endCharIndex: Int
 
-    @Immutable
     data class UprightChar(
         val ch: Char,
         val charIndex: Int,
@@ -22,7 +18,6 @@ sealed interface VerticalUnit {
         override val endCharIndex: Int get() = charIndex + 1
     }
 
-    @Immutable
     data class RotatedChar(
         val ch: Char,
         val charIndex: Int
@@ -31,7 +26,6 @@ sealed interface VerticalUnit {
         override val endCharIndex: Int get() = charIndex + 1
     }
 
-    @Immutable
     data class LatinRun(
         val text: String,
         override val startCharIndex: Int,
@@ -39,7 +33,6 @@ sealed interface VerticalUnit {
         val isTateChuYoko: Boolean
     ) : VerticalUnit
 
-    @Immutable
     data class SpaceUnit(
         val charIndex: Int
     ) : VerticalUnit {

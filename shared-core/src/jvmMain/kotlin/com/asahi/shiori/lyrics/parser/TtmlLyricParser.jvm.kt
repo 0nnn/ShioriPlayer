@@ -15,19 +15,19 @@ import javax.xml.parsers.DocumentBuilderFactory
  * Pure JVM W3C TTML2 & AMLL lyric parser producing [ParsedLyrics] directly.
  * Zero intermediate `{base|ruby}` re-serialization.
  */
-object TtmlLyricParser {
+actual object TtmlLyricParser {
 
     private val MULTILINE_WS_REGEX = Regex("[\\r\\n\\t]+")
     private val MULTI_SPACE_REGEX = Regex(" {2,}")
 
-    fun isTtml(content: String): Boolean {
+    actual fun isTtml(content: String): Boolean {
         val trimmed = content.trimStart()
         if (!trimmed.startsWith("<")) return false
         return trimmed.contains("<tt", ignoreCase = true) &&
             trimmed.contains("<p", ignoreCase = true)
     }
 
-    fun parse(xmlContent: String): ParsedLyrics {
+    actual fun parse(xmlContent: String): ParsedLyrics {
         return runCatching {
             val factory = DocumentBuilderFactory.newInstance().apply {
                 isNamespaceAware = false

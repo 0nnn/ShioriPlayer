@@ -1,7 +1,5 @@
 package com.asahi.shiori.domain.model
 
-import androidx.compose.runtime.Immutable
-
 enum class ThemeMode {
     AUTO, LIGHT, DARK;
 
@@ -85,7 +83,6 @@ enum class ReplayGainMode {
  * Complete immutable snapshot of persistent user preferences stored in DataStore.
  * Runtime-only states (such as Lyricon connection status) are deliberately excluded.
  */
-@Immutable
 data class AppSettings(
     // UI & Theme
     val themeMode: ThemeMode = ThemeMode.AUTO,
@@ -186,7 +183,6 @@ data class AppSettings(
     }
 }
 
-@Immutable
 data class PlaybackSessionSnapshot(
     val lastTrackUri: String? = null,
     val shuffleEnabled: Boolean = false,

@@ -1,12 +1,9 @@
 package com.asahi.shiori.lyrics.model
 
-import androidx.compose.runtime.Immutable
-
 /**
  * Character range `[startIndex, endIndex]` (inclusive) into [LyricLine.plainText]
  * annotated with [rubyText] furigana.
  */
-@Immutable
 data class RubySpan(
     val startIndex: Int,
     val endIndex: Int,
@@ -25,7 +22,6 @@ data class RubySpan(
  * Single timed syllable/word slice inside a [LyricLine].
  * `[startCharIndex, endCharIndex)` indexes into [LyricLine.plainText].
  */
-@Immutable
 data class LyricWord(
     val text: String,
     val startMs: Long,
@@ -39,7 +35,6 @@ enum class LyricAlignment {
     RIGHT
 }
 
-@Immutable
 data class LyricLine(
     val startMs: Long,
     val endMs: Long,
@@ -55,7 +50,6 @@ data class LyricLine(
     val hasTranslation: Boolean get() = !translation.isNullOrBlank()
 }
 
-@Immutable
 data class ParsedLyrics(
     val lines: List<LyricLine>,
     val hasTranslation: Boolean,
