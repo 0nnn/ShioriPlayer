@@ -1,0 +1,561 @@
+package com.asahi.shiori.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.asahi.shiori.domain.model.AppSettings
+import com.asahi.shiori.lyrics.model.VerticalLyricHelper
+import com.asahi.shiori.playback.RepeatMode
+import com.asahi.shiori.playback.SharedPlaybackState
+import com.asahi.shiori.ui.components.ShioriCoverArt
+import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.components.hairlineBorder
+import com.asahi.shiori.ui.lyrics.SharedRubyLyricsView
+import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
+import com.asahi.shiori.ui.theme.FlamingoTheme
+import com.asahi.shiori.ui.theme.LocalWindowMetrics
+
+private enum class NowPlayingRightTab {
+    LYRICS,
+    QUEUE
+}
+
+/**
+ * Shared floating bottom Now Playing bar for Samsung DeX, Android Tablets, and Desktop.
+ * Clicking the track info opens [ShioriSharedNowPlayingView].
+ */
+@Composable
+fun ShioriFloatingPlayerBar(
+    state: SharedPlaybackState,
+    positionMs: Long,
+    onExpandNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    showVolumeSlider: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val colors = FlamingoTheme.colors
+    val barShape = remember { FlamingoRoundedCornerShape(16.dp) }
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val durationF = state.durationMs.coerceAtLeast(1L).toFloat()
+    val progress = (positionMs.toFloat() / durationF).coerceIn(0f, 1f)
+    val qualityBadge = remember(state.audioQuality) {
+        when {
+            state.audioQuality.isHiRes -> "Hi-Res"
+            state.audioQuality.isLossless -> "Lossless"
+            state.audioQuality.bitrateKbps > 0 -> "${state.audioQuality.bitrateKbps}k"
+            else -> null
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .widthIn(max = 920.dp)
+            .fillMaxWidth()
+            .clip(barShape)
+            .background(colors.cardBackground, barShape)
+            .hairlineBorder(barShape, color = borderColor)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(FlamingoRoundedCornerShape(10.dp))
+                    .clickable(enabled = state.currentTrack != null, onClick = onExpandNowPlaying)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ShioriCoverArt(
+                    artworkUri = state.currentTrack?.artworkUri,
+                    contentDescription = state.currentTrack?.title,
+                    cornerRadius = 10.dp,
+                    placeholderIconSize = 20.dp,
+                    modifier = Modifier.size(44.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = state.currentTrack?.title ?: "Not Playing",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (qualityBadge != null) {
+                            Text(
+                                text = qualityBadge,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primary
+                            )
+                        }
+                    }
+                    Text(
+                        text = state.currentTrack?.let {
+                            "${it.artist} · ${formatSharedDurationMs(positionMs)} / ${formatSharedDurationMs(state.durationMs)}"
+                        } ?: "Select a song to start playing",
+                        fontSize = 12.sp,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            SharedPillButton(
+                label = if (state.shuffleEnabled) "Shuf ✓" else "Shuf",
+                onClick = onToggleShuffle
+            )
+            SharedPillButton(
+                label = when (state.repeatMode) {
+                    RepeatMode.OFF -> "Rep"
+                    RepeatMode.ALL -> "Rep All"
+                    RepeatMode.ONE -> "Rep 1"
+                },
+                onClick = onCycleRepeat
+            )
+            SharedPillButton(label = "Prev", onClick = onPrevious)
+            SharedPillButton(
+                label = if (state.isPlaying) "Pause" else "Play",
+                emphasized = true,
+                onClick = onTogglePlayPause
+            )
+            SharedPillButton(label = "Next", onClick = onNext)
+
+            if (showVolumeSlider) {
+                Slider(
+                    value = state.volume,
+                    onValueChange = onVolumeChange,
+                    modifier = Modifier.width(86.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.primary,
+                        activeTrackColor = colors.primary
+                    )
+                )
+            }
+        }
+
+        Slider(
+            value = progress,
+            onValueChange = { frac -> onSeekTo((frac * state.durationMs).toLong()) },
+            enabled = state.currentTrack != null && state.durationMs > 0L,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(16.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = colors.primary,
+                activeTrackColor = colors.primary,
+                inactiveTrackColor = colors.controlTrackInactive
+            )
+        )
+    }
+}
+
+/**
+ * Shared flagship Two-Pane Now Playing overlay for Desktop and Samsung DeX / Tablets.
+ * Left pane: large squircle cover, track info, audio quality, scrubber, transport & volume.
+ * Right pane: synchronized Horizontal / Vertical CJK Ruby Lyrics OR Up-Next Queue.
+ */
+@Composable
+fun ShioriSharedNowPlayingView(
+    state: SharedPlaybackState,
+    positionMs: Long,
+    settings: AppSettings,
+    onCollapse: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onSkipToQueueIndex: (Int) -> Unit,
+    onToggleRuby: () -> Unit,
+    onToggleTranslation: () -> Unit,
+    onToggleVerticalCjk: () -> Unit,
+    showVolumeSlider: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val colors = FlamingoTheme.colors
+    val metrics = LocalWindowMetrics.current
+    val useTwoPane = metrics.useTwoPaneNowPlaying || metrics.widthDp >= 780.dp
+    var rightTab by remember { mutableStateOf(NowPlayingRightTab.LYRICS) }
+    val cjkVerticalEligible = remember(state.lyrics) {
+        VerticalLyricHelper.isCjkVerticalEligible(state.lyrics)
+    }
+
+    val backdropBrush = remember(colors.isDark, colors.primary, colors.background) {
+        Brush.verticalGradient(
+            colors = if (colors.isDark) {
+                listOf(
+                    colors.primary.copy(alpha = 0.22f),
+                    Color(0xFF0C0C0F),
+                    Color(0xFF070709)
+                )
+            } else {
+                listOf(
+                    colors.primary.copy(alpha = 0.12f),
+                    colors.groupedBackground,
+                    colors.background
+                )
+            }
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(backdropBrush)
+            .padding(horizontal = 28.dp, vertical = 20.dp)
+    ) {
+        // Top header bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SharedPillButton(label = "↓ Back to Library", onClick = onCollapse)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SharedPillButton(
+                    label = "Lyrics",
+                    emphasized = rightTab == NowPlayingRightTab.LYRICS,
+                    onClick = { rightTab = NowPlayingRightTab.LYRICS }
+                )
+                SharedPillButton(
+                    label = "Queue (${state.queue.size})",
+                    emphasized = rightTab == NowPlayingRightTab.QUEUE,
+                    onClick = { rightTab = NowPlayingRightTab.QUEUE }
+                )
+                if (rightTab == NowPlayingRightTab.LYRICS) {
+                    SharedPillButton(
+                        label = if (settings.lyricFuriganaEnabled) "Ruby ✓" else "Ruby",
+                        onClick = onToggleRuby
+                    )
+                    SharedPillButton(
+                        label = if (settings.nowPlayingTranslation) "Trans ✓" else "Trans",
+                        onClick = onToggleTranslation
+                    )
+                    if (cjkVerticalEligible) {
+                        SharedPillButton(
+                            label = if (settings.landscapeVerticalCjkEnabled) "縦書 ✓" else "縦書",
+                            onClick = onToggleVerticalCjk
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        if (useTwoPane) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(32.dp)
+            ) {
+                NowPlayingLeftControlPane(
+                    state = state,
+                    positionMs = positionMs,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onPrevious = onPrevious,
+                    onNext = onNext,
+                    onSeekTo = onSeekTo,
+                    onVolumeChange = onVolumeChange,
+                    onToggleShuffle = onToggleShuffle,
+                    onCycleRepeat = onCycleRepeat,
+                    showVolumeSlider = showVolumeSlider,
+                    modifier = Modifier
+                        .weight(0.44f)
+                        .fillMaxHeight()
+                )
+                NowPlayingRightContentPane(
+                    tab = rightTab,
+                    state = state,
+                    settings = settings,
+                    onSeekTo = onSeekTo,
+                    onSkipToQueueIndex = onSkipToQueueIndex,
+                    modifier = Modifier
+                        .weight(0.56f)
+                        .fillMaxHeight()
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                NowPlayingLeftControlPane(
+                    state = state,
+                    positionMs = positionMs,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onPrevious = onPrevious,
+                    onNext = onNext,
+                    onSeekTo = onSeekTo,
+                    onVolumeChange = onVolumeChange,
+                    onToggleShuffle = onToggleShuffle,
+                    onCycleRepeat = onCycleRepeat,
+                    showVolumeSlider = showVolumeSlider,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                NowPlayingRightContentPane(
+                    tab = rightTab,
+                    state = state,
+                    settings = settings,
+                    onSeekTo = onSeekTo,
+                    onSkipToQueueIndex = onSkipToQueueIndex,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingLeftControlPane(
+    state: SharedPlaybackState,
+    positionMs: Long,
+    onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    showVolumeSlider: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = FlamingoTheme.colors
+    val durationF = state.durationMs.coerceAtLeast(1L).toFloat()
+    val progress = (positionMs.toFloat() / durationF).coerceIn(0f, 1f)
+    val qualityLabel = remember(state.audioQuality) {
+        buildList {
+            if (state.audioQuality.isHiRes) add("Hi-Res")
+            else if (state.audioQuality.isLossless) add("Lossless")
+            if (state.audioQuality.sampleRateHz > 0) add("${state.audioQuality.sampleRateHz / 1000f}kHz")
+            if (state.audioQuality.bitrateKbps > 0) add("${state.audioQuality.bitrateKbps} kbps")
+        }.joinToString(" · ")
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        ShioriCoverArt(
+            artworkUri = state.currentTrack?.artworkUri,
+            contentDescription = state.currentTrack?.title,
+            cornerRadius = 22.dp,
+            placeholderIconSize = 72.dp,
+            modifier = Modifier
+                .widthIn(max = 330.dp)
+                .fillMaxWidth(0.86f)
+                .aspectRatio(1f)
+        )
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        Column(
+            modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = state.currentTrack?.title ?: "Not Playing",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = state.currentTrack?.let { "${it.artist} — ${it.album}" }.orEmpty(),
+                fontSize = 14.sp,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (qualityLabel.isNotBlank()) {
+                Text(
+                    text = qualityLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Slider(
+                value = progress,
+                onValueChange = { frac -> onSeekTo((frac * state.durationMs).toLong()) },
+                enabled = state.currentTrack != null && state.durationMs > 0L,
+                modifier = Modifier.fillMaxWidth(),
+                colors = SliderDefaults.colors(
+                    thumbColor = colors.primary,
+                    activeTrackColor = colors.primary,
+                    inactiveTrackColor = colors.controlTrackInactive
+                )
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(formatSharedDurationMs(positionMs), fontSize = 11.sp, color = colors.textSecondary)
+                Text(formatSharedDurationMs(state.durationMs), fontSize = 11.sp, color = colors.textSecondary)
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SharedPillButton(
+                    label = if (state.shuffleEnabled) "Shuf ✓" else "Shuf",
+                    onClick = onToggleShuffle
+                )
+                SharedPillButton(label = "Prev", onClick = onPrevious)
+                SharedPillButton(
+                    label = if (state.isPlaying) "Pause" else "Play",
+                    emphasized = true,
+                    onClick = onTogglePlayPause
+                )
+                SharedPillButton(label = "Next", onClick = onNext)
+                SharedPillButton(
+                    label = when (state.repeatMode) {
+                        RepeatMode.OFF -> "Rep"
+                        RepeatMode.ALL -> "All"
+                        RepeatMode.ONE -> "1"
+                    },
+                    onClick = onCycleRepeat
+                )
+            }
+
+            if (showVolumeSlider) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Vol", fontSize = 12.sp, color = colors.textSecondary)
+                    Slider(
+                        value = state.volume,
+                        onValueChange = onVolumeChange,
+                        modifier = Modifier.weight(1f),
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.primary,
+                            activeTrackColor = colors.primary
+                        )
+                    )
+                    Text("${(state.volume * 100).toInt()}%", fontSize = 12.sp, color = colors.textSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingRightContentPane(
+    tab: NowPlayingRightTab,
+    state: SharedPlaybackState,
+    settings: AppSettings,
+    onSeekTo: (Long) -> Unit,
+    onSkipToQueueIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = FlamingoTheme.colors
+    val cardShape = remember { FlamingoRoundedCornerShape(20.dp) }
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+
+    Box(
+        modifier = modifier
+            .clip(cardShape)
+            .background(colors.cardBackground.copy(alpha = if (colors.isDark) 0.56f else 0.72f), cardShape)
+            .hairlineBorder(cardShape, color = borderColor)
+            .padding(14.dp)
+    ) {
+        when (tab) {
+            NowPlayingRightTab.LYRICS -> SharedRubyLyricsView(
+                lyrics = state.lyrics,
+                activeLineIndex = state.activeLyricIndex,
+                showRuby = settings.lyricFuriganaEnabled,
+                showTranslation = settings.nowPlayingTranslation,
+                verticalCjkMode = settings.landscapeVerticalCjkEnabled,
+                onSeekTo = onSeekTo,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            NowPlayingRightTab.QUEUE -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                itemsIndexed(state.queue, key = { idx, t -> "${idx}_${t.uri}" }) { idx, track ->
+                    SharedTrackRow(
+                        track = track,
+                        isCurrent = idx == state.currentIndex,
+                        leadingIndex = idx + 1,
+                        onClick = { onSkipToQueueIndex(idx) }
+                    )
+                }
+            }
+        }
+    }
+}

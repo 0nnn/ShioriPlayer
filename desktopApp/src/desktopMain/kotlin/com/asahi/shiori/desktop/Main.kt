@@ -13,25 +13,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,19 +43,10 @@ import com.asahi.shiori.desktop.audio.DesktopPlaybackController
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
-import com.asahi.shiori.domain.LibraryAggregator
-import com.asahi.shiori.domain.model.MediaTrack
-import com.asahi.shiori.domain.model.ThemeMode
-import com.asahi.shiori.playback.RepeatMode
-import com.asahi.shiori.playback.SharedPlaybackState
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
 import com.asahi.shiori.ui.components.ShioriIcons
-import com.asahi.shiori.ui.components.hairlineBorder
-import com.asahi.shiori.ui.shell.ShioriAdaptiveShell
-import com.asahi.shiori.ui.shell.ShioriNavDestination
-import com.asahi.shiori.ui.shell.ShioriShellLabels
-import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
+import com.asahi.shiori.ui.screens.ShioriWorkspaceScreen
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +76,7 @@ fun main() = application {
     }
 
     val windowState = rememberWindowState(
-        size = DpSize(1240.dp, 820.dp),
+        size = DpSize(1260.dp, 840.dp),
         position = WindowPosition(Alignment.Center)
     )
 
@@ -121,31 +105,16 @@ fun ShioriDesktopApp(
     playbackController: DesktopPlaybackController
 ) {
     val scope = rememberCoroutineScope()
-    val settings by settingsStore.settings.collectAsState()
     val persistedConfig by settingsStore.config.collectAsState()
-    val tracks by libraryRepo.tracks.collectAsState()
-    val albums by libraryRepo.albums.collectAsState()
-    val artists by libraryRepo.artists.collectAsState()
-    val recentlyPlayed by libraryRepo.recentlyPlayed.collectAsState()
     val isScanning by libraryRepo.isScanning.collectAsState()
-    val playbackState by playbackController.state.collectAsState()
-    val positionMs by playbackController.positionMs.collectAsState()
     val lastError by playbackController.lastError.collectAsState()
 
-    var selectedDestination by remember { mutableStateOf(ShioriNavDestination.HOME) }
-    var searchQuery by remember { mutableStateOf("") }
-    val labels = remember { ShioriShellLabels() }
     val hostSubtitle = remember {
         "${System.getProperty("os.name")} · ${System.getProperty("os.arch")}"
     }
 
     LaunchedEffect(Unit) {
         libraryRepo.refreshLibrary()
-    }
-
-    val displayedTracks = remember(tracks, settings.songSortOrder, settings.sortDescending, searchQuery) {
-        val sorted = LibraryAggregator.sortTracks(tracks, settings.songSortOrder, settings.sortDescending)
-        if (searchQuery.isBlank()) sorted else LibraryAggregator.searchTracks(sorted, searchQuery)
     }
 
     val pickFolderAction: () -> Unit = {
@@ -156,385 +125,111 @@ fun ShioriDesktopApp(
         }
     }
 
-    FlamingoTheme(themeMode = settings.themeMode) {
-        val colors = FlamingoTheme.colors
-        ShioriAdaptiveShell(
-            selectedDestination = selectedDestination,
-            onSelectDestination = { selectedDestination = it },
-            subtitle = hostSubtitle,
-            labels = labels,
-            sidebarFooter = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Dark Mode",
-                        color = colors.textSecondary,
-                        fontSize = 13.sp
-                    )
-                    Switch(
-                        checked = colors.isDark,
-                        onCheckedChange = { dark ->
-                            scope.launch {
-                                settingsStore.update {
-                                    it.copy(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
-                                }
-                            }
-                        }
-                    )
-                }
-            },
-            floatingBottomBar = {
-                DesktopMiniPlayerBar(
-                    state = playbackState,
-                    positionMs = positionMs,
-                    onTogglePlayPause = playbackController::togglePlayPause,
-                    onPrevious = playbackController::seekToPrevious,
-                    onNext = playbackController::seekToNext,
-                    onSeekTo = playbackController::seekTo,
-                    onVolumeChange = playbackController::setVolume,
-                    onToggleShuffle = playbackController::toggleShuffle,
-                    onCycleRepeat = playbackController::cycleRepeatMode,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 24.dp, vertical = 14.dp)
+    ShioriWorkspaceScreen(
+        playbackPort = playbackController,
+        libraryPort = libraryRepo,
+        settingsPort = settingsStore,
+        subtitle = hostSubtitle,
+        statusText = playbackController.backendLabel,
+        errorBanner = lastError,
+        showVolumeSlider = true,
+        headerActions = {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DesktopChip(label = "Add Folder", emphasized = true, onClick = pickFolderAction)
+                DesktopChip(
+                    label = if (isScanning) "Scanning..." else "Rescan",
+                    onClick = { scope.launch { libraryRepo.refreshLibrary() } }
                 )
             }
-        ) {
+        },
+        emptyState = {
+            DesktopEmptyLibraryCard(onAddFolder = pickFolderAction)
+        },
+        settingsContent = {
+            DesktopSettingsPane(
+                musicFolders = persistedConfig.musicFolders,
+                backendLabel = playbackController.backendLabel,
+                onAddFolder = pickFolderAction,
+                onRemoveFolder = { path -> scope.launch { libraryRepo.removeMusicFolder(path) } }
+            )
+        }
+    )
+}
+
+@Composable
+private fun DesktopSettingsPane(
+    musicFolders: List<String>,
+    backendLabel: String,
+    onAddFolder: () -> Unit,
+    onRemoveFolder: (String) -> Unit
+) {
+    val colors = FlamingoTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 128.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 126.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Header + Quick Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = labels.titleFor(selectedDestination),
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onBackground
-                        )
-                        Text(
-                            text = "${tracks.size} songs · ${albums.size} albums · ${artists.size} artists · " +
-                                playbackController.backendLabel,
-                            fontSize = 12.sp,
-                            color = colors.textSecondary
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ActionChip(
-                            label = "Add Folder",
-                            emphasized = true,
-                            onClick = pickFolderAction
-                        )
-                        ActionChip(
-                            label = if (isScanning) "Scanning..." else "Rescan",
-                            onClick = { scope.launch { libraryRepo.refreshLibrary() } }
-                        )
-                    }
-                }
-
-                if (!lastError.isNullOrBlank()) {
-                    val errShape = remember { FlamingoRoundedCornerShape(12.dp) }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(errShape)
-                            .background(colors.primary.copy(alpha = 0.14f))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = lastError.orEmpty(),
-                            color = colors.primary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-
-                if (selectedDestination == ShioriNavDestination.HOME ||
-                    selectedDestination == ShioriNavDestination.ALL_SONGS
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        singleLine = true,
-                        placeholder = { Text("Search songs, artists, albums...") },
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = "Music Folders (${musicFolders.size})",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onBackground
                     )
+                    DesktopChip(label = "Add Folder", emphasized = true, onClick = onAddFolder)
                 }
-
-                when (selectedDestination) {
-                    ShioriNavDestination.SETTINGS -> {
-                        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                            Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "Music Folders (${persistedConfig.musicFolders.size})",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.onBackground
-                                )
-                                if (persistedConfig.musicFolders.isEmpty()) {
-                                    Text(
-                                        text = "No folders added yet. Click \"Add Folder\" to scan your local music library.",
-                                        fontSize = 13.sp,
-                                        color = colors.textSecondary
-                                    )
-                                } else {
-                                    persistedConfig.musicFolders.forEach { folderPath ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = folderPath,
-                                                fontSize = 13.sp,
-                                                color = colors.onBackground,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            ActionChip(
-                                                label = "Remove",
-                                                onClick = { scope.launch { libraryRepo.removeMusicFolder(folderPath) } }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            FlamingoDivider(startIndent = 18.dp)
-                            Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Audio Engine",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.onBackground
-                                )
-                                Text(
-                                    text = playbackController.backendLabel,
-                                    fontSize = 13.sp,
-                                    color = colors.textSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    ShioriNavDestination.ALBUMS -> {
-                        if (albums.isEmpty()) {
-                            EmptyLibraryCard(onAddFolder = pickFolderAction)
-                        } else {
-                            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                                albums.forEachIndexed { idx, album ->
-                                    if (idx > 0) FlamingoDivider(startIndent = 18.dp)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                val albumTracks = LibraryAggregator.tracksForAlbum(tracks, album.name)
-                                                albumTracks.firstOrNull()?.let {
-                                                    playbackController.playTrack(it, albumTracks)
-                                                }
-                                            }
-                                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = ShioriIcons.Album,
-                                            contentDescription = null,
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(album.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground)
-                                            Text("${album.artist} · ${album.trackCount} tracks", fontSize = 12.sp, color = colors.textSecondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    ShioriNavDestination.ARTISTS -> {
-                        if (artists.isEmpty()) {
-                            EmptyLibraryCard(onAddFolder = pickFolderAction)
-                        } else {
-                            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                                artists.forEachIndexed { idx, artist ->
-                                    if (idx > 0) FlamingoDivider(startIndent = 18.dp)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                val artistTracks = LibraryAggregator.tracksForArtist(tracks, artist.name)
-                                                artistTracks.firstOrNull()?.let {
-                                                    playbackController.playTrack(it, artistTracks)
-                                                }
-                                            }
-                                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = ShioriIcons.Mic,
-                                            contentDescription = null,
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(artist.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground)
-                                            Text("${artist.trackCount} tracks", fontSize = 12.sp, color = colors.textSecondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    ShioriNavDestination.RECENTLY_PLAYED -> {
-                        if (recentlyPlayed.isEmpty()) {
-                            EmptyLibraryCard(
-                                title = "No listening history yet",
-                                subtitle = "Play a local track and Shiori will record your listening history here.",
-                                onAddFolder = pickFolderAction
+                if (musicFolders.isEmpty()) {
+                    Text(
+                        text = "No folders configured yet. Add a folder containing FLAC, MP3, M4A, OGG, OPUS, or WAV files.",
+                        fontSize = 13.sp,
+                        color = colors.textSecondary
+                    )
+                } else {
+                    musicFolders.forEach { folderPath ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = folderPath,
+                                fontSize = 13.sp,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                        } else {
-                            TrackRowsCard(
-                                tracks = recentlyPlayed,
-                                currentTrackUri = playbackState.currentTrack?.uri,
-                                onTrackClick = { t -> playbackController.playTrack(t, recentlyPlayed) }
-                            )
-                        }
-                    }
-
-                    else -> {
-                        if (displayedTracks.isEmpty()) {
-                            EmptyLibraryCard(onAddFolder = pickFolderAction)
-                        } else {
-                            TrackRowsCard(
-                                tracks = displayedTracks,
-                                currentTrackUri = playbackState.currentTrack?.uri,
-                                onTrackClick = { t -> playbackController.playTrack(t, displayedTracks) }
-                            )
-                        }
-
-                        if (!playbackState.lyrics.isEmpty) {
-                            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = ShioriIcons.Translate,
-                                            contentDescription = null,
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "Synced Lyrics (${formatDurationMs(positionMs)})",
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onBackground
-                                        )
-                                    }
-                                    val visibleRangeStart = (playbackState.activeLyricIndex - 2).coerceAtLeast(0)
-                                    val visibleRangeEnd = (visibleRangeStart + 7).coerceAtMost(playbackState.lyrics.lines.lastIndex)
-                                    for (lineIdx in visibleRangeStart..visibleRangeEnd) {
-                                        val line = playbackState.lyrics.lines[lineIdx]
-                                        if (line.isInterlude) continue
-                                        val isActive = lineIdx == playbackState.activeLyricIndex
-                                        Text(
-                                            text = line.plainText,
-                                            fontSize = if (isActive) 16.sp else 14.sp,
-                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isActive) colors.primary else colors.onBackground.copy(alpha = 0.72f)
-                                        )
-                                        line.translation?.let { tr ->
-                                            Text(
-                                                text = tr,
-                                                fontSize = 12.sp,
-                                                color = if (isActive) colors.onBackground else colors.textSecondary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            DesktopChip(label = "Remove", onClick = { onRemoveFolder(folderPath) })
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun TrackRowsCard(
-    tracks: List<MediaTrack>,
-    currentTrackUri: String?,
-    onTrackClick: (MediaTrack) -> Unit
-) {
-    val colors = FlamingoTheme.colors
-    FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-        tracks.forEachIndexed { idx, track ->
-            if (idx > 0) FlamingoDivider(startIndent = 18.dp)
-            val isCurrent = currentTrackUri == track.uri
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onTrackClick(track) }
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            FlamingoDivider(startIndent = 18.dp)
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = ShioriIcons.MusicNote,
-                    contentDescription = null,
-                    tint = if (isCurrent) colors.primary else colors.textSecondary,
-                    modifier = Modifier.size(19.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        fontSize = 14.sp,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isCurrent) colors.primary else colors.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${track.artist} · ${track.album}",
-                        fontSize = 12.sp,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
                 Text(
-                    text = formatDurationMs(track.durationMs),
-                    fontSize = 12.sp,
+                    text = "Desktop Audio Backend",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground
+                )
+                Text(
+                    text = backendLabel,
+                    fontSize = 13.sp,
                     color = colors.textSecondary
                 )
             }
@@ -543,17 +238,13 @@ private fun TrackRowsCard(
 }
 
 @Composable
-private fun EmptyLibraryCard(
-    title: String = "Your Desktop Library is Empty",
-    subtitle: String = "Add a local folder containing FLAC, MP3, M4A, OGG, OPUS, or WAV tracks to start listening.",
-    onAddFolder: () -> Unit
-) {
+private fun DesktopEmptyLibraryCard(onAddFolder: () -> Unit) {
     val colors = FlamingoTheme.colors
     FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -561,154 +252,27 @@ private fun EmptyLibraryCard(
                 imageVector = ShioriIcons.LibraryMusic,
                 contentDescription = null,
                 tint = colors.primary,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(40.dp)
             )
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground)
-            Text(subtitle, fontSize = 13.sp, color = colors.textSecondary)
+            Text(
+                text = "Your Shiori Desktop Library is Empty",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onBackground
+            )
+            Text(
+                text = "Add a local folder to browse albums, artists, cover art, and Japanese ruby lyrics.",
+                fontSize = 13.sp,
+                color = colors.textSecondary
+            )
             Spacer(modifier = Modifier.height(4.dp))
-            ActionChip(label = "Choose Music Folder", emphasized = true, onClick = onAddFolder)
+            DesktopChip(label = "Choose Music Folder", emphasized = true, onClick = onAddFolder)
         }
     }
 }
 
 @Composable
-private fun DesktopMiniPlayerBar(
-    state: SharedPlaybackState,
-    positionMs: Long,
-    onTogglePlayPause: () -> Unit,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onSeekTo: (Long) -> Unit,
-    onVolumeChange: (Float) -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = FlamingoTheme.colors
-    val barShape = remember { FlamingoRoundedCornerShape(16.dp) }
-    val artShape = remember { FlamingoRoundedCornerShape(10.dp) }
-    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val durationF = state.durationMs.coerceAtLeast(1L).toFloat()
-    val progress = (positionMs.toFloat() / durationF).coerceIn(0f, 1f)
-    val qualityBadge = remember(state.audioQuality) {
-        when {
-            state.audioQuality.isHiRes -> "Hi-Res"
-            state.audioQuality.isLossless -> "Lossless"
-            state.audioQuality.bitrateKbps > 0 -> "${state.audioQuality.bitrateKbps}k"
-            else -> null
-        }
-    }
-
-    Column(
-        modifier = modifier
-            .widthIn(max = 880.dp)
-            .fillMaxWidth()
-            .clip(barShape)
-            .background(colors.cardBackground, barShape)
-            .hairlineBorder(barShape, color = borderColor)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(artShape)
-                    .background(colors.primary.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = ShioriIcons.MusicNote,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = state.currentTrack?.title ?: "Not Playing",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (qualityBadge != null) {
-                        Text(
-                            text = qualityBadge,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.primary
-                        )
-                    }
-                }
-                Text(
-                    text = state.currentTrack?.let {
-                        "${it.artist} · ${formatDurationMs(positionMs)} / ${formatDurationMs(state.durationMs)}"
-                    } ?: "Add a music folder to start playing",
-                    fontSize = 12.sp,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            ActionChip(
-                label = if (state.shuffleEnabled) "Shuf ✓" else "Shuf",
-                onClick = onToggleShuffle
-            )
-            ActionChip(
-                label = when (state.repeatMode) {
-                    RepeatMode.OFF -> "Rep"
-                    RepeatMode.ALL -> "Rep All"
-                    RepeatMode.ONE -> "Rep 1"
-                },
-                onClick = onCycleRepeat
-            )
-            ActionChip(label = "Prev", onClick = onPrevious)
-            ActionChip(
-                label = if (state.isPlaying) "Pause" else "Play",
-                emphasized = true,
-                onClick = onTogglePlayPause
-            )
-            ActionChip(label = "Next", onClick = onNext)
-            Slider(
-                value = state.volume,
-                onValueChange = onVolumeChange,
-                modifier = Modifier.width(86.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.primary,
-                    activeTrackColor = colors.primary
-                )
-            )
-        }
-
-        Slider(
-            value = progress,
-            onValueChange = { frac -> onSeekTo((frac * state.durationMs).toLong()) },
-            enabled = state.currentTrack != null && state.durationMs > 0L,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(18.dp),
-            colors = SliderDefaults.colors(
-                thumbColor = colors.primary,
-                activeTrackColor = colors.primary,
-                inactiveTrackColor = colors.controlTrackInactive
-            )
-        )
-    }
-}
-
-@Composable
-private fun ActionChip(
+private fun DesktopChip(
     label: String,
     emphasized: Boolean = false,
     onClick: () -> Unit
@@ -719,7 +283,7 @@ private fun ActionChip(
             .clip(CircleShape)
             .background(if (emphasized) colors.primary else colors.surfaceElevated)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -741,11 +305,4 @@ private fun pickDirectoryAsync(onResult: (File?) -> Unit) {
         val approved = chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION
         onResult(if (approved) chooser.selectedFile else null)
     }
-}
-
-private fun formatDurationMs(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val min = totalSec / 60L
-    val sec = totalSec % 60L
-    return "$min:${sec.toString().padStart(2, '0')}"
 }
