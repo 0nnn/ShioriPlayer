@@ -3,9 +3,6 @@ package com.asahi.shiori.ui.components
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
-import androidx.compose.runtime.staticCompositionLocalOf
-
-val LocalHapticEnabled = staticCompositionLocalOf { true }
 
 object FlamingoHaptics {
     fun click(view: View, enabled: Boolean) {

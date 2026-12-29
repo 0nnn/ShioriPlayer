@@ -29,4 +29,5 @@ if (!desktopOnly) {
     include ':overscroll_core'
 }
 include ':shared-core'
+include ':shared-ui'
 include ':desktopApp'

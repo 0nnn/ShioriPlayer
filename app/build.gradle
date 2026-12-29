@@ -114,6 +114,7 @@ dependencies {
     implementation fileTree(include: ["*.*"], dir: "libs")
     implementation project(":overscroll_core")
     implementation project(":shared-core")
+    implementation project(":shared-ui")
 
     // Core & Lifecycle
     implementation libs.androidx.core.ktx

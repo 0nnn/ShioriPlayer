@@ -1,9 +1,5 @@
 package com.asahi.shiori.ui.theme
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -11,9 +7,6 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import com.asahi.shiori.domain.model.ThemeMode
 import com.asahi.shiori.ui.components.LocalHapticEnabled
 
@@ -82,19 +75,10 @@ fun FlamingoTheme(
     val flamingoColors = if (useDark) DarkFlamingoColors else LightFlamingoColors
     val materialColors = if (useDark) DarkMaterialColors else LightMaterialColors
 
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = view.context.findActivity()?.window ?: return@SideEffect
-            val controller = WindowCompat.getInsetsController(window, view)
-            val lightIcons = forceDarkSystemBars || useDark
-            controller.isAppearanceLightStatusBars = !lightIcons
-            controller.isAppearanceLightNavigationBars = !lightIcons
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                window.isNavigationBarContrastEnforced = false
-            }
-        }
-    }
+    PlatformSystemBarsEffect(
+        useDark = useDark,
+        forceDarkSystemBars = forceDarkSystemBars
+    )
 
     CompositionLocalProvider(
         LocalFlamingoColors provides flamingoColors,
@@ -106,13 +90,4 @@ fun FlamingoTheme(
             content = content
         )
     }
-}
-
-private fun Context.findActivity(): Activity? {
-    var cur: Context? = this
-    while (cur is ContextWrapper) {
-        if (cur is Activity) return cur
-        cur = cur.baseContext
-    }
-    return null
 }
