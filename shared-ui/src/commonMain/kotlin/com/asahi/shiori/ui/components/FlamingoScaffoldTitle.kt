@@ -615,7 +615,7 @@ fun FlamingoTitleBar(
                         .padding(horizontal = 64.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = showSmallTitle.value && !topTabBarActive,
                         enter = fadeIn(animationSpec = tween(120, easing = EaseOut)) +
                             expandVertically(

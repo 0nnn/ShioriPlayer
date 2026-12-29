@@ -1370,3 +1370,10 @@ private fun NowPlayingAnchorIcon(
         )
     }
 }
+
+internal fun formatSharedDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
