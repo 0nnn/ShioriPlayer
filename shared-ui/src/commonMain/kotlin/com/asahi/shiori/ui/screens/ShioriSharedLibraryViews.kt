@@ -2,6 +2,9 @@ package com.asahi.shiori.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -33,13 +37,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,7 +59,12 @@ import com.asahi.shiori.domain.model.MediaArtist
 import com.asahi.shiori.domain.model.MediaPlaylist
 import com.asahi.shiori.domain.model.MediaTrack
 import com.asahi.shiori.domain.model.SongSortOrder
+import com.asahi.shiori.ui.components.FlamingoArtworkTile
 import com.asahi.shiori.ui.components.FlamingoDivider
+import com.asahi.shiori.ui.components.FlamingoHeroActionButton
+import com.asahi.shiori.ui.components.FlamingoRecommendCard
+import com.asahi.shiori.ui.components.FlamingoSearchBar
+import com.asahi.shiori.ui.components.HomeRecommendations
 import com.asahi.shiori.ui.components.ShioriCoverArt
 import com.asahi.shiori.ui.components.ShioriIcons
 import com.asahi.shiori.ui.strings.LocalShioriStrings
@@ -86,6 +101,14 @@ internal fun SharedPillButton(
 }
 
 @Composable
+private fun contentHorizontalPadding() =
+    if (LocalWindowMetrics.current.widthDp >= 900.dp) 36.dp else 24.dp
+
+/**
+ * Spacious Flamingo / Android Shiori track row (68dp) enhanced with desktop hover play overlay
+ * and cross-platform right-click context menu.
+ */
+@Composable
 fun SharedTrackRow(
     track: MediaTrack,
     isCurrent: Boolean,
@@ -99,141 +122,194 @@ fun SharedTrackRow(
     playlists: List<MediaPlaylist> = emptyList(),
     onAddToPlaylist: ((Long) -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
+    showAlbumColumn: Boolean = true,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val paneWidth = LocalStablePaneWidthDp.current
+    val wideEnoughForAlbum = showAlbumColumn &&
+        (if (paneWidth.value.isFinite()) paneWidth else LocalWindowMetrics.current.widthDp) >= 740.dp
+
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
     val rowShape = remember { FlamingoRoundedCornerShape(12.dp) }
-    val bg = if (isCurrent) colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.08f) else Color.Transparent
+    val bg = when {
+        isCurrent -> colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+        hovered -> colors.surfaceElevated
+        else -> Color.Transparent
+    }
     var menuExpanded by remember { mutableStateOf(false) }
     var playlistPickerOpen by remember { mutableStateOf(false) }
 
     val hasOverflow = onPlayNext != null ||
         onAddToQueue != null ||
+        onToggleFavorite != null ||
         (onAddToPlaylist != null && playlists.isNotEmpty()) ||
-        onRemoveFromPlaylist != null
+        onRemoveFromPlaylist != null ||
+        (onOpenAlbum != null && track.album.isNotBlank())
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .background(bg, rowShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (leadingIndex != null) {
-            Text(
-                text = leadingIndex.toString(),
-                fontSize = 14.sp,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (isCurrent) colors.primary else colors.textSecondary,
-                modifier = Modifier.width(26.dp)
-            )
-        } else {
-            ShioriCoverArt(
-                artworkUri = track.artworkUri,
-                contentDescription = track.title,
-                cornerRadius = 7.dp,
-                placeholderIconSize = 20.dp,
-                modifier = Modifier.size(48.dp)
-            )
-        }
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(68.dp)
+                .clip(rowShape)
+                .background(bg, rowShape)
+                .hoverable(hoverSource)
+                .pointerInput(hasOverflow) {
+                    if (!hasOverflow) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                event.changes.forEach { it.consume() }
+                                menuExpanded = true
+                            }
+                        }
+                    }
+                }
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (leadingIndex != null) {
+                Box(
+                    modifier = Modifier.width(28.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (hovered) {
+                        Icon(
+                            imageVector = ShioriIcons.Play,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Text(
+                            text = leadingIndex.toString(),
+                            fontSize = 14.5.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isCurrent) colors.primary else colors.textSecondary
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(FlamingoRoundedCornerShape(7.dp))
+                ) {
+                    ShioriCoverArt(
+                        artworkUri = track.artworkUri,
+                        contentDescription = track.title,
+                        cornerRadius = 7.dp,
+                        placeholderIconSize = 20.dp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (hovered) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.42f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = ShioriIcons.Play,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                fontSize = 15.sp,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (isCurrent) colors.primary else colors.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${track.artist} · ${track.album}",
-                fontSize = 12.5.sp,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        if (onToggleFavorite != null) {
-            IconButton(
-                onClick = onToggleFavorite,
-                modifier = Modifier.size(32.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Icon(
-                    imageVector = if (isFavorite) ShioriIcons.Favorite else ShioriIcons.FavoriteBorder,
-                    contentDescription = strings.actionToggleFavorite,
-                    tint = if (isFavorite) colors.primary else colors.textSecondary.copy(alpha = 0.65f),
-                    modifier = Modifier.size(18.dp)
+                Text(
+                    text = track.title,
+                    fontSize = 15.5.sp,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isCurrent) colors.primary else colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track.artist,
+                    fontSize = 13.sp,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        }
 
-        Text(
-            text = formatSharedDurationMs(track.durationMs),
-            fontSize = 12.5.sp,
-            color = colors.textSecondary
-        )
+            if (wideEnoughForAlbum) {
+                Text(
+                    text = track.album,
+                    fontSize = 13.sp,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 210.dp)
+                )
+            }
 
-        if (trailingAction != null) {
-            trailingAction()
-        } else if (hasOverflow) {
-            Box {
+            if (onToggleFavorite != null) {
                 IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(32.dp)
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
-                        imageVector = ShioriIcons.MoreHoriz,
-                        contentDescription = null,
-                        tint = colors.textSecondary,
+                        imageVector = if (isFavorite) ShioriIcons.Favorite else ShioriIcons.FavoriteBorder,
+                        contentDescription = strings.actionToggleFavorite,
+                        tint = if (isFavorite) colors.primary else colors.textSecondary.copy(alpha = if (hovered) 0.78f else 0.45f),
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    if (onPlayNext != null) {
-                        DropdownMenuItem(
-                            text = { Text(strings.actionPlayNext) },
-                            onClick = {
-                                menuExpanded = false
-                                onPlayNext()
-                            }
+            }
+
+            Text(
+                text = formatSharedDurationMs(track.durationMs),
+                fontSize = 13.sp,
+                color = colors.textSecondary,
+                modifier = Modifier.width(42.dp)
+            )
+
+            if (trailingAction != null) {
+                trailingAction()
+            } else if (hasOverflow) {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = ShioriIcons.MoreHoriz,
+                            contentDescription = null,
+                            tint = colors.textSecondary.copy(alpha = if (hovered) 0.9f else 0.55f),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    if (onAddToQueue != null) {
-                        DropdownMenuItem(
-                            text = { Text(strings.actionAddToQueue) },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToQueue()
-                            }
-                        )
-                    }
-                    if (onAddToPlaylist != null && playlists.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text(strings.actionAddToPlaylist) },
-                            onClick = {
-                                menuExpanded = false
-                                playlistPickerOpen = true
-                            }
-                        )
-                    }
-                    if (onRemoveFromPlaylist != null) {
-                        DropdownMenuItem(
-                            text = { Text(strings.actionRemoveFromPlaylist, color = colors.primary) },
-                            onClick = {
-                                menuExpanded = false
-                                onRemoveFromPlaylist()
-                            }
-                        )
-                    }
+                    TrackContextMenu(
+                        expanded = menuExpanded,
+                        isFavorite = isFavorite,
+                        hasPlaylists = onAddToPlaylist != null && playlists.isNotEmpty(),
+                        onDismiss = { menuExpanded = false },
+                        onPlay = onClick,
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onToggleFavorite = onToggleFavorite,
+                        onOpenPlaylistPicker = { playlistPickerOpen = true },
+                        onOpenAlbum = if (onOpenAlbum != null && track.album.isNotBlank()) {
+                            { onOpenAlbum(track.album) }
+                        } else null,
+                        onRemoveFromPlaylist = onRemoveFromPlaylist
+                    )
                 }
             }
         }
@@ -258,10 +334,10 @@ fun SharedTrackRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(playlist.name, fontSize = 14.sp, color = colors.onBackground)
+                            Text(playlist.name, fontSize = 14.5.sp, color = colors.onBackground)
                             Text(
                                 strings.songsCountFormat(playlist.trackCount),
-                                fontSize = 12.sp,
+                                fontSize = 12.5.sp,
                                 color = colors.textSecondary
                             )
                         }
@@ -278,163 +354,295 @@ fun SharedTrackRow(
 }
 
 @Composable
+private fun TrackContextMenu(
+    expanded: Boolean,
+    isFavorite: Boolean,
+    hasPlaylists: Boolean,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onPlayNext: (() -> Unit)?,
+    onAddToQueue: (() -> Unit)?,
+    onToggleFavorite: (() -> Unit)?,
+    onOpenPlaylistPicker: () -> Unit,
+    onOpenAlbum: (() -> Unit)?,
+    onRemoveFromPlaylist: (() -> Unit)?
+) {
+    val colors = FlamingoTheme.colors
+    val strings = LocalShioriStrings.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        DropdownMenuItem(
+            text = { Text(strings.actionPlay) },
+            leadingIcon = {
+                Icon(ShioriIcons.Play, contentDescription = null, modifier = Modifier.size(18.dp))
+            },
+            onClick = {
+                onDismiss()
+                onPlay()
+            }
+        )
+        if (onPlayNext != null) {
+            DropdownMenuItem(
+                text = { Text(strings.actionPlayNext) },
+                leadingIcon = {
+                    Icon(ShioriIcons.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                onClick = {
+                    onDismiss()
+                    onPlayNext()
+                }
+            )
+        }
+        if (onAddToQueue != null) {
+            DropdownMenuItem(
+                text = { Text(strings.actionAddToQueue) },
+                leadingIcon = {
+                    Icon(ShioriIcons.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                onClick = {
+                    onDismiss()
+                    onAddToQueue()
+                }
+            )
+        }
+        if (onToggleFavorite != null) {
+            DropdownMenuItem(
+                text = { Text(if (isFavorite) strings.actionUnfavorite else strings.actionFavorite) },
+                leadingIcon = {
+                    Icon(
+                        if (isFavorite) ShioriIcons.Favorite else ShioriIcons.FavoriteBorder,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onToggleFavorite()
+                }
+            )
+        }
+        if (hasPlaylists) {
+            DropdownMenuItem(
+                text = { Text(strings.actionAddToPlaylist) },
+                leadingIcon = {
+                    Icon(ShioriIcons.PlaylistPlay, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                onClick = {
+                    onDismiss()
+                    onOpenPlaylistPicker()
+                }
+            )
+        }
+        if (onOpenAlbum != null) {
+            DropdownMenuItem(
+                text = { Text(strings.actionGoToAlbum) },
+                leadingIcon = {
+                    Icon(ShioriIcons.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                onClick = {
+                    onDismiss()
+                    onOpenAlbum()
+                }
+            )
+        }
+        if (onRemoveFromPlaylist != null) {
+            DropdownMenuItem(
+                text = { Text(strings.actionRemoveFromPlaylist, color = colors.primary) },
+                leadingIcon = {
+                    Icon(
+                        ShioriIcons.DeleteOutline,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onRemoveFromPlaylist()
+                }
+            )
+        }
+    }
+}
+
+/**
+ * Authentic Android Shiori Home screen scaled generously for DeX & Desktop:
+ * 1) "Try These" blurred-bottom FlamingoRecommendCard carousel with refresh button
+ * 2) "Recently Played ›" large square cover tiles
+ * 3) "Albums ›" large square album showcase
+ */
+@Composable
 fun SharedHomeView(
     tracks: List<MediaTrack>,
     albums: List<MediaAlbum>,
     recentlyPlayed: List<MediaTrack>,
     currentTrackUri: String?,
-    favoriteUris: Set<String>,
-    playlists: List<MediaPlaylist>,
     onPlayTrack: (MediaTrack, List<MediaTrack>) -> Unit,
-    onShuffleAll: (List<MediaTrack>) -> Unit,
     onOpenAlbum: (MediaAlbum) -> Unit,
-    onToggleFavorite: (String) -> Unit,
-    onPlayNext: (MediaTrack) -> Unit,
-    onAddToQueue: (MediaTrack) -> Unit,
-    onAddToPlaylist: (Long, String) -> Unit,
+    onOpenRecentlyPlayed: () -> Unit,
+    onOpenAllAlbums: () -> Unit,
     emptyState: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
+
     if (tracks.isEmpty()) {
-        Box(modifier = modifier.fillMaxSize().padding(28.dp)) { emptyState() }
+        Box(modifier = modifier.fillMaxSize().padding(hPad)) { emptyState() }
         return
+    }
+
+    var recommendSeed by remember { mutableIntStateOf(0) }
+    val recommendations = remember(tracks, recommendSeed) {
+        HomeRecommendations.pick(tracks, seed = recommendSeed, limit = 10)
     }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+        contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp),
+        verticalArrangement = Arrangement.spacedBy(32.dp)
     ) {
-        item(key = "quick_actions") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SharedPillButton(
-                    label = "${strings.actionPlayAll} (${tracks.size})",
-                    emphasized = true,
-                    onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } }
-                )
-                SharedPillButton(
-                    label = strings.actionShuffle,
-                    onClick = { onShuffleAll(tracks) }
-                )
+        // 1. "Try These" — Authentic Flamingo blurred-bottom recommendation cards
+        if (recommendations.isNotEmpty()) {
+            item(key = "home_try_these") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = hPad),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.homeTryThese,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp,
+                            color = colors.onBackground
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable { recommendSeed += 1 },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = ShioriIcons.Refresh,
+                                contentDescription = strings.homeRefreshRecommendations,
+                                tint = colors.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = hPad),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        items(recommendations, key = { "rec_card_${it.uri}" }) { track ->
+                            FlamingoRecommendCard(
+                                subtitle = strings.homeFromYourLibrary,
+                                track = track,
+                                onClick = { onPlayTrack(track, recommendations) }
+                            )
+                        }
+                    }
+                }
             }
         }
 
+        // 2. "Recently Played ›"
         if (recentlyPlayed.isNotEmpty()) {
-            item(key = "recent_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = strings.homeRecentlyPlayed,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onBackground
+            item(key = "home_recently_played") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    SectionNavHeader(
+                        title = strings.homeRecentlyPlayed,
+                        onClick = onOpenRecentlyPlayed,
+                        modifier = Modifier.padding(horizontal = hPad)
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(recentlyPlayed.take(12), key = { "rec_${it.uri}" }) { track ->
-                            Column(
-                                modifier = Modifier
-                                    .width(156.dp)
-                                    .clickable { onPlayTrack(track, recentlyPlayed) },
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                ShioriCoverArt(
-                                    artworkUri = track.artworkUri,
-                                    contentDescription = track.title,
-                                    cornerRadius = 12.dp,
-                                    placeholderIconSize = 36.dp,
-                                    modifier = Modifier.size(156.dp)
-                                )
-                                Text(
-                                    text = track.title,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (currentTrackUri == track.uri) colors.primary else colors.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = track.artist,
-                                    fontSize = 12.sp,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = hPad),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        items(recentlyPlayed.take(16), key = { "home_recent_${it.uri}" }) { track ->
+                            FlamingoArtworkTile(
+                                artworkUri = track.artworkUri,
+                                title = track.title,
+                                subtitle = track.artist,
+                                titleHighlighted = currentTrackUri == track.uri,
+                                onClick = { onPlayTrack(track, recentlyPlayed) },
+                                modifier = Modifier.width(168.dp)
+                            )
                         }
                     }
                 }
             }
         }
 
+        // 3. "Albums ›"
         if (albums.isNotEmpty()) {
-            item(key = "featured_albums") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = strings.navAlbums,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onBackground
+            item(key = "home_albums") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    SectionNavHeader(
+                        title = strings.navAlbums,
+                        onClick = onOpenAllAlbums,
+                        modifier = Modifier.padding(horizontal = hPad)
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(albums.take(14), key = { "alb_${it.name}" }) { album ->
-                            Column(
-                                modifier = Modifier
-                                    .width(168.dp)
-                                    .clickable { onOpenAlbum(album) },
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                ShioriCoverArt(
-                                    artworkUri = album.artworkUri,
-                                    contentDescription = album.name,
-                                    cornerRadius = 12.dp,
-                                    placeholderIconSize = 40.dp,
-                                    modifier = Modifier.size(168.dp)
-                                )
-                                Text(
-                                    text = album.name,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = album.artist,
-                                    fontSize = 12.sp,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = hPad),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        items(albums.take(16), key = { "home_alb_${it.name}" }) { album ->
+                            FlamingoArtworkTile(
+                                artworkUri = album.artworkUri,
+                                title = album.name,
+                                subtitle = album.artist,
+                                onClick = { onOpenAlbum(album) },
+                                modifier = Modifier.width(174.dp)
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        item(key = "songs_header") {
-            Text(
-                text = strings.navSongs,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.onBackground
-            )
-        }
-
-        items(tracks.take(40), key = { "home_t_${it.uri}" }) { track ->
-            SharedTrackRow(
-                track = track,
-                isCurrent = currentTrackUri == track.uri,
-                isFavorite = track.uri in favoriteUris,
-                onToggleFavorite = { onToggleFavorite(track.uri) },
-                onPlayNext = { onPlayNext(track) },
-                onAddToQueue = { onAddToQueue(track) },
-                playlists = playlists,
-                onAddToPlaylist = { pid -> onAddToPlaylist(pid, track.uri) },
-                onClick = { onPlayTrack(track, tracks) }
-            )
-        }
+@Composable
+private fun SectionNavHeader(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = FlamingoTheme.colors
+    Row(
+        modifier = modifier
+            .clip(FlamingoRoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = title,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+            color = colors.onBackground
+        )
+        Icon(
+            imageVector = ShioriIcons.ChevronRight,
+            contentDescription = null,
+            tint = colors.onBackground,
+            modifier = Modifier
+                .size(20.dp)
+                .alpha(0.42f)
+        )
     }
 }
 
@@ -455,36 +663,39 @@ fun SharedSongsView(
     onPlayNext: (MediaTrack) -> Unit,
     onAddToQueue: (MediaTrack) -> Unit,
     onAddToPlaylist: (Long, String) -> Unit,
+    onOpenAlbumByName: (String) -> Unit,
     showSortBar: Boolean = true,
     emptyState: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = hPad),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        com.asahi.shiori.ui.components.FlamingoSearchBar(
+        FlamingoSearchBar(
             query = searchQuery,
             onQueryChange = onSearchQueryChange,
             placeholder = strings.searchSongsHint,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth()
         )
 
         if (tracks.isNotEmpty()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.widthIn(max = 500.dp).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                com.asahi.shiori.ui.components.FlamingoHeroActionButton(
+                FlamingoHeroActionButton(
                     label = strings.actionPlay,
                     icon = ShioriIcons.Play,
                     onClick = { onPlayTrack(tracks.first(), tracks) },
                     modifier = Modifier.weight(1f)
                 )
-                com.asahi.shiori.ui.components.FlamingoHeroActionButton(
+                FlamingoHeroActionButton(
                     label = strings.actionShuffle,
                     icon = ShioriIcons.Shuffle,
                     onClick = { onShuffleAll(tracks) },
@@ -521,10 +732,9 @@ fun SharedSongsView(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 128.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                contentPadding = PaddingValues(bottom = 132.dp)
             ) {
-                items(tracks, key = { it.uri }) { track ->
+                itemsIndexed(tracks, key = { _, it -> it.uri }) { index, track ->
                     SharedTrackRow(
                         track = track,
                         isCurrent = currentTrackUri == track.uri,
@@ -534,8 +744,12 @@ fun SharedSongsView(
                         onAddToQueue = { onAddToQueue(track) },
                         playlists = playlists,
                         onAddToPlaylist = { pid -> onAddToPlaylist(pid, track.uri) },
+                        onOpenAlbum = onOpenAlbumByName,
                         onClick = { onPlayTrack(track, tracks) }
                     )
+                    if (index < tracks.lastIndex) {
+                        FlamingoDivider(startIndent = 78.dp)
+                    }
                 }
             }
         }
@@ -553,25 +767,22 @@ fun SharedPlaylistsView(
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<MediaPlaylist?>(null) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = hPad),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Start
-        ) {
-            SharedPillButton(
-                label = "+ ${strings.playlistNew}",
-                emphasized = true,
-                onClick = { showCreateDialog = true }
-            )
-        }
+        FlamingoHeroActionButton(
+            label = strings.playlistNew,
+            icon = ShioriIcons.Add,
+            onClick = { showCreateDialog = true },
+            modifier = Modifier.widthIn(min = 190.dp)
+        )
 
         if (playlists.isEmpty()) {
             Box(
@@ -580,44 +791,52 @@ fun SharedPlaylistsView(
             ) {
                 Text(
                     text = strings.playlistEmpty,
-                    fontSize = 15.sp,
+                    fontSize = 15.5.sp,
                     color = colors.textSecondary
                 )
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 128.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                contentPadding = PaddingValues(bottom = 132.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(playlists, key = { it.id }) { playlist ->
+                    val hoverSource = remember { MutableInteractionSource() }
+                    val hovered by hoverSource.collectIsHoveredAsState()
                     val rowShape = remember { FlamingoRoundedCornerShape(14.dp) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(rowShape)
-                            .background(colors.surfaceElevated, rowShape)
+                            .background(
+                                if (hovered) colors.onBackground.copy(alpha = if (colors.isDark) 0.12f else 0.06f)
+                                else colors.surfaceElevated,
+                                rowShape
+                            )
+                            .hoverable(hoverSource)
                             .clickable { onOpenPlaylist(playlist) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         ShioriCoverArt(
                             artworkUri = playlist.coverUri,
                             contentDescription = playlist.name,
                             cornerRadius = 10.dp,
-                            placeholderIconSize = 24.dp,
-                            modifier = Modifier.size(56.dp)
+                            placeholderIconSize = 26.dp,
+                            modifier = Modifier.size(60.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = playlist.name,
-                                fontSize = 16.sp,
+                                fontSize = 16.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.onBackground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = strings.songsCountFormat(playlist.trackCount),
                                 fontSize = 13.sp,
@@ -721,14 +940,16 @@ fun SharedPlaylistDetailView(
     onToggleFavorite: (String) -> Unit,
     onPlayNext: (MediaTrack) -> Unit,
     onAddToQueue: (MediaTrack) -> Unit,
+    onOpenAlbumByName: (String) -> Unit,
     onRemoveTrack: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 128.dp),
+        contentPadding = PaddingValues(start = hPad, end = hPad, top = 16.dp, bottom = 132.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "pl_back") {
@@ -736,16 +957,19 @@ fun SharedPlaylistDetailView(
         }
         item(key = "pl_hero") {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(26.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                val coverShape = remember { FlamingoRoundedCornerShape(16.dp) }
                 ShioriCoverArt(
                     artworkUri = playlist.coverUri,
                     contentDescription = playlist.name,
                     cornerRadius = 16.dp,
-                    placeholderIconSize = 48.dp,
-                    modifier = Modifier.size(168.dp)
+                    placeholderIconSize = 52.dp,
+                    modifier = Modifier
+                        .size(196.dp)
+                        .shadow(14.dp, coverShape, spotColor = Color.Black.copy(alpha = 0.22f))
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -753,26 +977,33 @@ fun SharedPlaylistDetailView(
                 ) {
                     Text(
                         text = playlist.name,
-                        fontSize = 28.sp,
+                        fontSize = 32.sp,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
                         color = colors.onBackground
                     )
                     Text(
                         text = strings.songsCountFormat(tracks.size),
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         color = colors.textSecondary
                     )
                     if (tracks.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SharedPillButton(
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            FlamingoHeroActionButton(
                                 label = strings.actionPlay,
-                                emphasized = true,
-                                onClick = { onPlayTrack(tracks.first(), tracks) }
+                                icon = ShioriIcons.Play,
+                                onClick = { onPlayTrack(tracks.first(), tracks) },
+                                modifier = Modifier.weight(1f)
                             )
-                            SharedPillButton(
+                            FlamingoHeroActionButton(
                                 label = strings.actionShuffle,
-                                onClick = { onShufflePlaylist(tracks) }
+                                icon = ShioriIcons.Shuffle,
+                                onClick = { onShufflePlaylist(tracks) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -786,7 +1017,7 @@ fun SharedPlaylistDetailView(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(strings.playlistNoTracks, fontSize = 14.5.sp, color = colors.textSecondary)
+                    Text(strings.playlistNoTracks, fontSize = 15.sp, color = colors.textSecondary)
                 }
             }
         } else {
@@ -799,9 +1030,13 @@ fun SharedPlaylistDetailView(
                     onToggleFavorite = { onToggleFavorite(track.uri) },
                     onPlayNext = { onPlayNext(track) },
                     onAddToQueue = { onAddToQueue(track) },
+                    onOpenAlbum = onOpenAlbumByName,
                     onRemoveFromPlaylist = { onRemoveTrack(track.uri) },
                     onClick = { onPlayTrack(track, tracks) }
                 )
+                if (idx < tracks.lastIndex) {
+                    FlamingoDivider(startIndent = 54.dp)
+                }
             }
         }
     }
@@ -811,66 +1046,67 @@ fun SharedPlaylistDetailView(
 fun SharedAlbumsGridView(
     albums: List<MediaAlbum>,
     onAlbumClick: (MediaAlbum) -> Unit,
+    onQuickPlayAlbum: (MediaAlbum) -> Unit,
     emptyState: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
+    var query by remember { mutableStateOf("") }
+
     if (albums.isEmpty()) {
-        Box(modifier = modifier.fillMaxSize().padding(28.dp)) { emptyState() }
+        Box(modifier = modifier.fillMaxSize().padding(hPad)) { emptyState() }
         return
+    }
+
+    val filtered = remember(albums, query) {
+        val q = query.trim()
+        if (q.isEmpty()) albums else albums.filter {
+            it.name.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+        }
     }
 
     val paneWidth = LocalStablePaneWidthDp.current
     val fallbackWidth = LocalWindowMetrics.current.widthDp
-    val layout = remember(paneWidth, fallbackWidth) {
+    val layout = remember(paneWidth, fallbackWidth, hPad) {
         val w = if (paneWidth.value.isFinite()) paneWidth else fallbackWidth
         calculateAdaptiveImageLayout(
             containerWidth = w,
-            startPadding = 28.dp,
-            endPadding = 28.dp,
-            minImageSize = 168.dp,
-            spacing = 18.dp
+            startPadding = hPad,
+            endPadding = hPad,
+            minImageSize = 178.dp,
+            spacing = 22.dp
         )
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(layout.itemCount.coerceAtLeast(2)),
+    Column(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 128.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        items(albums, key = { it.name }) { album ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onAlbumClick(album) },
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ShioriCoverArt(
+        FlamingoSearchBar(
+            query = query,
+            onQueryChange = { query = it },
+            placeholder = strings.searchAlbumsHint,
+            modifier = Modifier
+                .padding(horizontal = hPad)
+                .widthIn(max = 540.dp)
+                .fillMaxWidth()
+        )
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(layout.itemCount.coerceAtLeast(2)),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = hPad, end = hPad, top = 4.dp, bottom = 132.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.spacedBy(26.dp)
+        ) {
+            items(filtered, key = { it.name }) { album ->
+                FlamingoArtworkTile(
                     artworkUri = album.artworkUri,
-                    contentDescription = album.name,
-                    cornerRadius = 12.dp,
-                    placeholderIconSize = 40.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                )
-                Text(
-                    text = album.name,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${album.artist} · ${strings.songsCountFormat(album.trackCount)}",
-                    fontSize = 12.5.sp,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    title = album.name,
+                    subtitle = "${album.artist} · ${strings.songsCountFormat(album.trackCount)}",
+                    onClick = { onAlbumClick(album) },
+                    onQuickPlay = { onQuickPlayAlbum(album) }
                 )
             }
         }
@@ -895,10 +1131,11 @@ fun SharedAlbumDetailView(
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = hPad, end = hPad, top = 16.dp, bottom = 132.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "album_back") {
             BackRowButton(label = strings.navAlbums, onClick = onBack)
@@ -907,16 +1144,19 @@ fun SharedAlbumDetailView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(26.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                val coverShape = remember { FlamingoRoundedCornerShape(16.dp) }
                 ShioriCoverArt(
                     artworkUri = album.artworkUri,
                     contentDescription = album.name,
                     cornerRadius = 16.dp,
-                    placeholderIconSize = 54.dp,
-                    modifier = Modifier.size(188.dp)
+                    placeholderIconSize = 56.dp,
+                    modifier = Modifier
+                        .size(204.dp)
+                        .shadow(16.dp, coverShape, spotColor = Color.Black.copy(alpha = 0.22f))
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -924,16 +1164,17 @@ fun SharedAlbumDetailView(
                 ) {
                     Text(
                         text = album.name,
-                        fontSize = 28.sp,
+                        fontSize = 32.sp,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
                         color = colors.onBackground,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = album.artist,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = colors.primary
                     )
                     Text(
@@ -941,16 +1182,22 @@ fun SharedAlbumDetailView(
                         fontSize = 13.5.sp,
                         color = colors.textSecondary
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SharedPillButton(
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        FlamingoHeroActionButton(
                             label = strings.actionPlay,
-                            emphasized = true,
-                            onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } }
+                            icon = ShioriIcons.Play,
+                            onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } },
+                            modifier = Modifier.weight(1f)
                         )
-                        SharedPillButton(
+                        FlamingoHeroActionButton(
                             label = strings.actionShuffle,
-                            onClick = { onShuffleAlbum(tracks) }
+                            icon = ShioriIcons.Shuffle,
+                            onClick = { onShuffleAlbum(tracks) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -968,8 +1215,12 @@ fun SharedAlbumDetailView(
                 onAddToQueue = { onAddToQueue(track) },
                 playlists = playlists,
                 onAddToPlaylist = { pid -> onAddToPlaylist(pid, track.uri) },
+                showAlbumColumn = false,
                 onClick = { onPlayTrack(track, tracks) }
             )
+            if (idx < tracks.lastIndex) {
+                FlamingoDivider(startIndent = 54.dp)
+            }
         }
     }
 }
@@ -983,61 +1234,84 @@ fun SharedArtistsGridView(
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
+    var query by remember { mutableStateOf("") }
+
     if (artists.isEmpty()) {
-        Box(modifier = modifier.fillMaxSize().padding(28.dp)) { emptyState() }
+        Box(modifier = modifier.fillMaxSize().padding(hPad)) { emptyState() }
         return
+    }
+
+    val filtered = remember(artists, query) {
+        val q = query.trim()
+        if (q.isEmpty()) artists else artists.filter { it.name.contains(q, ignoreCase = true) }
     }
 
     val paneWidth = LocalStablePaneWidthDp.current
     val fallbackWidth = LocalWindowMetrics.current.widthDp
-    val layout = remember(paneWidth, fallbackWidth) {
+    val layout = remember(paneWidth, fallbackWidth, hPad) {
         val w = if (paneWidth.value.isFinite()) paneWidth else fallbackWidth
         calculateAdaptiveImageLayout(
             containerWidth = w,
-            startPadding = 28.dp,
-            endPadding = 28.dp,
-            minImageSize = 152.dp,
-            spacing = 18.dp
+            startPadding = hPad,
+            endPadding = hPad,
+            minImageSize = 156.dp,
+            spacing = 22.dp
         )
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(layout.itemCount.coerceAtLeast(2)),
+    Column(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 128.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        items(artists, key = { it.name }) { artist ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onArtistClick(artist) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ShioriCoverArt(
-                    artworkUri = artist.artworkUri,
-                    contentDescription = artist.name,
-                    shape = CircleShape,
-                    placeholderIconSize = 36.dp,
+        FlamingoSearchBar(
+            query = query,
+            onQueryChange = { query = it },
+            placeholder = strings.searchArtistsHint,
+            modifier = Modifier
+                .padding(horizontal = hPad)
+                .widthIn(max = 540.dp)
+                .fillMaxWidth()
+        )
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(layout.itemCount.coerceAtLeast(2)),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = hPad, end = hPad, top = 4.dp, bottom = 132.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.spacedBy(26.dp)
+        ) {
+            items(filtered, key = { it.name }) { artist ->
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f)
-                )
-                Text(
-                    text = artist.name,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = strings.songsCountFormat(artist.trackCount),
-                    fontSize = 12.5.sp,
-                    color = colors.textSecondary
-                )
+                        .clickable { onArtistClick(artist) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ShioriCoverArt(
+                        artworkUri = artist.artworkUri,
+                        contentDescription = artist.name,
+                        shape = CircleShape,
+                        placeholderIconSize = 38.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                    )
+                    Text(
+                        text = artist.name,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = strings.songsCountFormat(artist.trackCount),
+                        fontSize = 12.5.sp,
+                        color = colors.textSecondary
+                    )
+                }
             }
         }
     }
@@ -1057,59 +1331,72 @@ fun SharedArtistDetailView(
     onPlayNext: (MediaTrack) -> Unit,
     onAddToQueue: (MediaTrack) -> Unit,
     onAddToPlaylist: (Long, String) -> Unit,
+    onOpenAlbumByName: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val hPad = contentHorizontalPadding()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = hPad, end = hPad, top = 16.dp, bottom = 132.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "artist_back") {
             BackRowButton(label = strings.navArtists, onClick = onBack)
         }
         item(key = "artist_hero") {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ShioriCoverArt(
                     artworkUri = artist.artworkUri,
                     contentDescription = artist.name,
                     shape = CircleShape,
-                    placeholderIconSize = 44.dp,
-                    modifier = Modifier.size(128.dp)
+                    placeholderIconSize = 48.dp,
+                    modifier = Modifier.size(144.dp)
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
                         text = artist.name,
-                        fontSize = 28.sp,
+                        fontSize = 32.sp,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
                         color = colors.onBackground
                     )
                     Text(
                         text = strings.songsCountFormat(tracks.size),
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         color = colors.textSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SharedPillButton(
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        FlamingoHeroActionButton(
                             label = strings.actionPlayAll,
-                            emphasized = true,
-                            onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } }
+                            icon = ShioriIcons.Play,
+                            onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } },
+                            modifier = Modifier.weight(1f)
                         )
-                        SharedPillButton(
+                        FlamingoHeroActionButton(
                             label = strings.actionShuffle,
-                            onClick = { onShuffleArtist(tracks) }
+                            icon = ShioriIcons.Shuffle,
+                            onClick = { onShuffleArtist(tracks) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
         }
         item(key = "artist_div") { FlamingoDivider(startIndent = 0.dp) }
-        items(tracks, key = { it.uri }) { track ->
+        itemsIndexed(tracks, key = { _, t -> t.uri }) { idx, track ->
             SharedTrackRow(
                 track = track,
                 isCurrent = currentTrackUri == track.uri,
@@ -1119,8 +1406,12 @@ fun SharedArtistDetailView(
                 onAddToQueue = { onAddToQueue(track) },
                 playlists = playlists,
                 onAddToPlaylist = { pid -> onAddToPlaylist(pid, track.uri) },
+                onOpenAlbum = onOpenAlbumByName,
                 onClick = { onPlayTrack(track, tracks) }
             )
+            if (idx < tracks.lastIndex) {
+                FlamingoDivider(startIndent = 78.dp)
+            }
         }
     }
 }
@@ -1147,7 +1438,7 @@ private fun BackRowButton(
         )
         Text(
             text = label,
-            fontSize = 15.sp,
+            fontSize = 15.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = colors.primary
         )

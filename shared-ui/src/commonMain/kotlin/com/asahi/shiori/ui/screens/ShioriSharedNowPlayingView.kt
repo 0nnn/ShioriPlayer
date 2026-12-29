@@ -729,6 +729,7 @@ private fun NowPlayingRightContentPane(
                                 track = track,
                                 isCurrent = idx == state.currentIndex,
                                 leadingIndex = idx + 1,
+                                showAlbumColumn = false,
                                 onClick = { onSkipToQueueIndex(idx) },
                                 trailingAction = {
                                     IconButton(

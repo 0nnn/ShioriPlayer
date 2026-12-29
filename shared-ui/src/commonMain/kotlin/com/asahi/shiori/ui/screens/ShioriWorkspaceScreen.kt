@@ -174,28 +174,36 @@ fun ShioriWorkspaceScreen(
                                 )
                             }
                         ) {
+                            val headerHPad = if (LocalWindowMetrics.current.widthDp >= 900.dp) 36.dp else 24.dp
+                            val onOpenAlbumByName: (String) -> Unit = { albumName ->
+                                albums.firstOrNull { it.name == albumName }?.let { found ->
+                                    selectedArtist = null
+                                    selectedPlaylistId = null
+                                    selectedAlbum = found
+                                }
+                            }
                             Column(modifier = Modifier.fillMaxSize()) {
                                 val inDetail = selectedAlbum != null || selectedArtist != null || activePlaylist != null
                                 if (!inDetail) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 12.dp),
+                                            .padding(start = headerHPad, end = headerHPad, top = 28.dp, bottom = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
                                                 text = labels.titleFor(selectedDestination),
-                                                fontSize = 32.sp,
+                                                fontSize = 35.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                letterSpacing = (-0.5).sp,
+                                                letterSpacing = (-0.6).sp,
                                                 color = colors.onBackground
                                             )
                                             if (selectedDestination != ShioriNavDestination.SETTINGS && tracks.isNotEmpty()) {
                                                 Text(
                                                     text = strings.tracksSummaryFormat(tracks.size, albums.size, artists.size),
-                                                    fontSize = 13.sp,
+                                                    fontSize = 13.5.sp,
                                                     color = colors.textSecondary
                                                 )
                                             }
@@ -211,7 +219,7 @@ fun ShioriWorkspaceScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 28.dp, vertical = 4.dp)
+                                            .padding(horizontal = headerHPad, vertical = 4.dp)
                                             .clip(errShape)
                                             .background(colors.primary.copy(alpha = 0.14f))
                                             .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -265,7 +273,8 @@ fun ShioriWorkspaceScreen(
                                                 onToggleFavorite = onToggleFavorite,
                                                 onPlayNext = playbackPort::enqueueNext,
                                                 onAddToQueue = playbackPort::addToQueue,
-                                                onAddToPlaylist = onAddToPlaylist
+                                                onAddToPlaylist = onAddToPlaylist,
+                                                onOpenAlbumByName = onOpenAlbumByName
                                             )
                                         }
 
@@ -284,6 +293,7 @@ fun ShioriWorkspaceScreen(
                                                 onToggleFavorite = onToggleFavorite,
                                                 onPlayNext = playbackPort::enqueueNext,
                                                 onAddToQueue = playbackPort::addToQueue,
+                                                onOpenAlbumByName = onOpenAlbumByName,
                                                 onRemoveTrack = { uri ->
                                                     scope.launch { libraryPort.removeTrackFromPlaylist(activePlaylist.id, uri) }
                                                 }
@@ -291,19 +301,14 @@ fun ShioriWorkspaceScreen(
                                         }
 
                                         selectedDestination == ShioriNavDestination.HOME -> SharedHomeView(
-                                            tracks = sortedAndFilteredSongs,
+                                            tracks = tracks,
                                             albums = albums,
                                             recentlyPlayed = recentlyPlayed,
                                             currentTrackUri = playbackState.currentTrack?.uri,
-                                            favoriteUris = favoriteUris,
-                                            playlists = playlists,
                                             onPlayTrack = playbackPort::playTrack,
-                                            onShuffleAll = playbackPort::playQueueShuffled,
                                             onOpenAlbum = { selectedAlbum = it },
-                                            onToggleFavorite = onToggleFavorite,
-                                            onPlayNext = playbackPort::enqueueNext,
-                                            onAddToQueue = playbackPort::addToQueue,
-                                            onAddToPlaylist = onAddToPlaylist,
+                                            onOpenRecentlyPlayed = { selectedDestination = ShioriNavDestination.RECENTLY_PLAYED },
+                                            onOpenAllAlbums = { selectedDestination = ShioriNavDestination.ALBUMS },
                                             emptyState = emptyState
                                         )
 
@@ -333,12 +338,17 @@ fun ShioriWorkspaceScreen(
                                             onPlayNext = playbackPort::enqueueNext,
                                             onAddToQueue = playbackPort::addToQueue,
                                             onAddToPlaylist = onAddToPlaylist,
+                                            onOpenAlbumByName = onOpenAlbumByName,
                                             emptyState = emptyState
                                         )
 
                                         selectedDestination == ShioriNavDestination.ALBUMS -> SharedAlbumsGridView(
                                             albums = albums,
                                             onAlbumClick = { selectedAlbum = it },
+                                            onQuickPlayAlbum = { album ->
+                                                val albumTracks = LibraryAggregator.tracksForAlbum(tracks, album.name)
+                                                albumTracks.firstOrNull()?.let { playbackPort.playTrack(it, albumTracks) }
+                                            },
                                             emptyState = emptyState
                                         )
 
@@ -388,6 +398,7 @@ fun ShioriWorkspaceScreen(
                                             onPlayNext = playbackPort::enqueueNext,
                                             onAddToQueue = playbackPort::addToQueue,
                                             onAddToPlaylist = onAddToPlaylist,
+                                            onOpenAlbumByName = onOpenAlbumByName,
                                             emptyState = {
                                                 Box(
                                                     modifier = Modifier.fillMaxSize(),
@@ -419,6 +430,7 @@ fun ShioriWorkspaceScreen(
                                             onPlayNext = playbackPort::enqueueNext,
                                             onAddToQueue = playbackPort::addToQueue,
                                             onAddToPlaylist = onAddToPlaylist,
+                                            onOpenAlbumByName = onOpenAlbumByName,
                                             emptyState = {
                                                 Box(
                                                     modifier = Modifier.fillMaxSize(),

@@ -30,4 +30,24 @@ class ShioriMotionAndScrubberTest {
         assertEquals(0.dp, ShioriMotion.layer1CornerFor(0f))
         assertEquals(ShioriMotion.LAYER1_EXPANDED_CORNER_DP, ShioriMotion.layer1CornerFor(1f))
     }
+
+    @Test
+    fun homeRecommendationsPrefersAlbumDiversityAndRefreshVariety() {
+        val tracks = (1..12).map { idx ->
+            com.asahi.shiori.domain.model.MediaTrack(
+                id = "t$idx",
+                uri = "file:///t$idx.flac",
+                title = "Track $idx",
+                artist = "Artist ${(idx - 1) / 3}",
+                album = "Album ${(idx - 1) / 2}"
+            )
+        }
+        val firstPick = HomeRecommendations.pick(tracks, seed = 0, limit = 6)
+        assertEquals(6, firstPick.size)
+        assertEquals(6, firstPick.map { it.album }.toSet().size)
+
+        val secondPick = HomeRecommendations.pick(tracks, seed = 1, limit = 6)
+        assertEquals(6, secondPick.size)
+        assertTrue(firstPick.map { it.uri } != secondPick.map { it.uri })
+    }
 }
