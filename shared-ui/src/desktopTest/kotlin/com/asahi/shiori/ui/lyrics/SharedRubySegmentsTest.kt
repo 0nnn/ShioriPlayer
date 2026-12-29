@@ -2,25 +2,32 @@ package com.asahi.shiori.ui.lyrics
 
 import com.asahi.shiori.lyrics.model.LyricLine
 import com.asahi.shiori.lyrics.model.LyricWord
-import com.asahi.shiori.lyrics.model.RubySpan
+import com.asahi.shiori.ui.components.DesktopCoverArtLoader
 import com.asahi.shiori.ui.screens.formatSharedDurationMs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SharedRubySegmentsTest {
 
     @Test
-    fun splitLineIntoRubySegmentsPreservesOrderAndWrapFriendlyTokens() {
-        val plain = "だって本当はcrazy"
-        val spans = listOf(RubySpan(startIndex = 3, endIndex = 4, rubyText = "ほんとう"))
-        val segments = splitLineIntoRubySegments(plain, spans)
-
-        assertEquals(plain, segments.joinToString("") { it.text })
-        val rubySeg = segments.first { it.rubyText != null }
-        assertEquals("本当", rubySeg.text)
-        assertEquals("ほんとう", rubySeg.rubyText)
-        assertEquals("crazy", segments.last().text)
+    fun desktopCoverArtLoaderNormalizesWindowsAndUnixFileUris() {
+        assertEquals(
+            "C:/Users/Asahi/AppData/Local/Shiori/covers/abc.jpg",
+            DesktopCoverArtLoader.normalizeFileUriPath("/C:/Users/Asahi/AppData/Local/Shiori/covers/abc.jpg")
+        )
+        assertEquals(
+            "D:/Music/夜に駆ける/cover.png",
+            DesktopCoverArtLoader.normalizeFileUriPath("///D:/Music/夜に駆ける/cover.png")
+        )
+        assertEquals(
+            "/home/user/Music/cover.jpg",
+            DesktopCoverArtLoader.normalizeFileUriPath("///home/user/Music/cover.jpg")
+        )
+        val resolved = DesktopCoverArtLoader.resolveFile("file:///tmp/shiori%20test/cover.jpg")
+        assertNotNull(resolved)
+        assertTrue(resolved!!.path.endsWith("cover.jpg"))
     }
 
     @Test

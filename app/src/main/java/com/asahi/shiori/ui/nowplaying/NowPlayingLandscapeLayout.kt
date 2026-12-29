@@ -77,6 +77,7 @@ import com.asahi.shiori.ui.components.FlamingoCoverImage
 import com.asahi.shiori.ui.components.FlamingoHaptics
 import com.asahi.shiori.ui.components.LocalHapticEnabled
 import com.asahi.shiori.ui.components.MusicQualityIndicator
+import com.asahi.shiori.ui.components.TranslationFuriganaButton
 import com.asahi.shiori.ui.components.effects.ShadowType
 import com.asahi.shiori.ui.components.effects.overlayEffect
 import com.asahi.shiori.ui.lyrics.LyricStyleConfig

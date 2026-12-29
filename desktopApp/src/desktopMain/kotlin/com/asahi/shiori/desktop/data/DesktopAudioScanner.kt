@@ -1,5 +1,6 @@
 package com.asahi.shiori.desktop.data
 
+import com.asahi.shiori.desktop.audio.DesktopAudioEngine
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.AudioQuality
 import com.asahi.shiori.domain.model.DisplayDefaults
@@ -13,6 +14,7 @@ import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.logging.Level
 import java.util.logging.Logger
 import javax.sound.sampled.AudioSystem
@@ -29,6 +31,8 @@ data class ScannedDesktopTrack(
 class DesktopAudioScanner(
     private val coverCacheDir: File = DesktopAppPaths.coverCacheDir
 ) {
+    private val ffmpegPath: String? by lazy { DesktopAudioEngine.resolveFfmpegExecutable() }
+
     init {
         Logger.getLogger("org.jaudiotagger").level = Level.OFF
     }
@@ -84,14 +88,16 @@ class DesktopAudioScanner(
         var durationMs = 0L
         var bitrateKbps = 0
         var sampleRateHz = 0
-        var artworkUri: String? = null
+        var artworkUri: String? = findCachedArtwork(file)
         var rgTrackGain: Float? = null
         var rgTrackPeak: Float? = null
         var rgAlbumGain: Float? = null
         var rgAlbumPeak: Float? = null
+        var taggerSucceeded = false
 
         runCatching {
             val audioFile = AudioFileIO.read(file)
+            taggerSucceeded = true
             val header = audioFile.audioHeader
             if (header != null) {
                 durationMs = (header.preciseTrackLength * 1000.0).toLong().coerceAtLeast(0L)
@@ -118,9 +124,16 @@ class DesktopAudioScanner(
                 rgAlbumGain = parseReplayGainDb(tag.firstRaw("REPLAYGAIN_ALBUM_GAIN"))
                 rgAlbumPeak = tag.firstRaw("REPLAYGAIN_ALBUM_PEAK")?.toFloatOrNull()
 
-                val embeddedBytes = runCatching { tag.firstArtwork?.binaryData }.getOrNull()
-                if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
-                    artworkUri = cacheArtwork(file, embeddedBytes)
+                if (artworkUri == null) {
+                    val embeddedBytes = runCatching {
+                        tag.artworkList
+                            ?.firstOrNull { art -> art?.binaryData?.isNotEmpty() == true }
+                            ?.binaryData
+                            ?: tag.firstArtwork?.binaryData
+                    }.getOrNull()
+                    if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
+                        artworkUri = cacheArtwork(file, embeddedBytes)
+                    }
                 }
             }
         }
@@ -136,6 +149,14 @@ class DesktopAudioScanner(
                         if (sampleRateHz == 0) sampleRateHz = fmt.format.sampleRate.toInt()
                     }
                 }
+            }
+        }
+
+        // Fallback embedded artwork extraction via ffmpeg for formats jaudiotagger misses (Opus/MKA/WV/APE/DSF/etc.)
+        if (artworkUri == null && (!taggerSucceeded || ext in FFMPEG_ARTWORK_FALLBACK_EXTENSIONS)) {
+            val extracted = extractArtworkViaFfmpeg(file)
+            if (extracted != null && extracted.isNotEmpty()) {
+                artworkUri = cacheArtwork(file, extracted)
             }
         }
 
@@ -233,22 +254,87 @@ class DesktopAudioScanner(
         }.getOrNull()
     }
 
+    private fun artworkCacheKey(audioFile: File): String =
+        sha256Short("${audioFile.absolutePath}|${audioFile.lastModified()}")
+
+    private fun findCachedArtwork(audioFile: File): String? {
+        val key = artworkCacheKey(audioFile)
+        for (ext in CACHED_ARTWORK_EXTS) {
+            val file = File(coverCacheDir, "$key.$ext")
+            if (file.exists() && file.isFile && file.length() > 0L) {
+                return file.toURI().toString()
+            }
+        }
+        return null
+    }
+
     private fun cacheArtwork(audioFile: File, bytes: ByteArray): String? {
         return runCatching {
             coverCacheDir.mkdirs()
-            val key = sha256Short("${audioFile.absolutePath}|${audioFile.lastModified()}")
-            val ext = if (bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) "png" else "jpg"
+            val key = artworkCacheKey(audioFile)
+            val ext = detectImageExtension(bytes)
             val target = File(coverCacheDir, "$key.$ext")
-            if (!target.exists()) {
+            if (!target.exists() || target.length() <= 0L) {
                 target.writeBytes(bytes)
             }
             target.toURI().toString()
         }.getOrNull()
     }
 
-    private fun findFolderCover(dir: File): File? {
-        val names = listOf("cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg")
-        return names.map { File(dir, it) }.firstOrNull { it.exists() && it.isFile }
+    private fun extractArtworkViaFfmpeg(audioFile: File): ByteArray? {
+        val exe = ffmpegPath ?: return null
+        return runCatching {
+            val proc = ProcessBuilder(
+                exe,
+                "-v", "error",
+                "-i", audioFile.absolutePath,
+                "-an",
+                "-map", "0:v:0",
+                "-c:v", "copy",
+                "-frames:v", "1",
+                "-f", "image2pipe",
+                "-"
+            ).start()
+            val bytes = proc.inputStream.use { it.readBytes() }
+            val finished = proc.waitFor(2, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return@runCatching null
+            }
+            if (proc.exitValue() == 0 && bytes.size >= 32) bytes else null
+        }.getOrNull()
+    }
+
+    internal fun findFolderCover(dir: File): File? {
+        val files = dir.listFiles() ?: return null
+        val imageFiles = files.filter { file ->
+            file.isFile && file.extension.lowercase() in FOLDER_COVER_EXTENSIONS
+        }
+        if (imageFiles.isEmpty()) return null
+        val preferred = imageFiles.firstOrNull { file ->
+            file.nameWithoutExtension.lowercase() in FOLDER_COVER_BASENAMES
+        }
+        return preferred ?: imageFiles.singleOrNull()
+    }
+
+    private fun detectImageExtension(bytes: ByteArray): String = when {
+        bytes.size >= 4 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() -> "png"
+
+        bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte() -> "webp"
+
+        else -> "jpg"
     }
 
     private fun Tag.firstNonBlank(key: FieldKey): String? =
@@ -268,6 +354,11 @@ class DesktopAudioScanner(
     }
 
     companion object {
+        private val CACHED_ARTWORK_EXTS = listOf("jpg", "png", "webp")
+        private val FOLDER_COVER_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp")
+        private val FOLDER_COVER_BASENAMES = setOf("cover", "folder", "front", "album", "artwork", "albumart")
+        private val FFMPEG_ARTWORK_FALLBACK_EXTENSIONS = setOf("opus", "mka", "wv", "ape", "dsf", "m4a", "alac", "aac", "ogg")
+
         val SUPPORTED_EXTENSIONS: Set<String> = setOf(
             "flac", "mp3", "m4a", "aac", "alac", "ogg", "opus",
             "wav", "aiff", "aif", "wma", "wv", "ape", "dsf", "mka"

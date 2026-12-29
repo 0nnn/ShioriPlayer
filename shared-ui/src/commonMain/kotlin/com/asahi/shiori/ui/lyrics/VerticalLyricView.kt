@@ -1,6 +1,5 @@
 package com.asahi.shiori.ui.lyrics
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -56,19 +55,17 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.R
 import com.asahi.shiori.lyrics.model.LyricLine
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.playback.findActiveLyricIndex
-import com.asahi.shiori.ui.components.FlamingoHaptics
-import com.asahi.shiori.ui.components.LocalHapticEnabled
+import com.asahi.shiori.ui.components.platformSupportsBlur
+import com.asahi.shiori.ui.components.rememberPlatformHapticClick
+import com.asahi.shiori.ui.strings.LocalShioriStrings
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -92,8 +89,8 @@ fun VerticalLyricView(
     contentAlphaProvider: () -> Float = { 1f },
     onBackgroundTap: () -> Unit = {}
 ) {
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val hapticClick = rememberPlatformHapticClick()
+    val strings = LocalShioriStrings.current
 
     if (lyrics.isEmpty) {
         Box(
@@ -108,7 +105,7 @@ fun VerticalLyricView(
                 )
         ) {
             Text(
-                text = stringResource(id = R.string.tip_no_lyrics),
+                text = strings.noLyrics,
                 fontSize = 18.sp,
                 color = Color.White.copy(alpha = 0.85f)
             )
@@ -129,7 +126,7 @@ fun VerticalLyricView(
     var waveMagnitudePx by remember { mutableFloatStateOf(0f) }
 
     val measurer = rememberTextMeasurer(cacheSize = 256)
-    val supportBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportBlur = platformSupportsBlur()
 
     val isScrubbing = scrubPreviewPositionMs != null
     val previewOffsetMs = scrubPreviewPositionMs?.let { (it + lyricTimeOffsetMs).coerceAtLeast(0L) }
@@ -365,7 +362,7 @@ fun VerticalLyricView(
                     timeMsProvider = { frameTimeMs.longValue },
                     measurer = measurer,
                     onClick = {
-                        FlamingoHaptics.click(view, hapticEnabled)
+                        hapticClick()
                         autoScrollEnabled = true
                         isUserScrolling = false
                         onSeekLine((line.startMs - lyricTimeOffsetMs).coerceAtLeast(0L))
@@ -445,7 +442,7 @@ private fun VerticalLyricColumnItem(
                 transformOrigin = TransformOrigin(0.5f, 0.0f)
             }
             .then(
-                if (blurDp > 0.1.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (blurDp > 0.1.dp && platformSupportsBlur()) {
                     Modifier.blur(blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                 } else {
                     Modifier

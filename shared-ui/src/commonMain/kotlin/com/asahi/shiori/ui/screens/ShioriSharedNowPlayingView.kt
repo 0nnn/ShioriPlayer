@@ -43,14 +43,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -68,8 +73,12 @@ import com.asahi.shiori.ui.components.ScrubberMath
 import com.asahi.shiori.ui.components.ShioriCoverArt
 import com.asahi.shiori.ui.components.ShioriIcons
 import com.asahi.shiori.ui.components.ShioriQualityBadge
+import com.asahi.shiori.ui.components.TranslationFuriganaButton
+import com.asahi.shiori.ui.components.effects.overlayEffect
 import com.asahi.shiori.ui.components.hairlineBorder
-import com.asahi.shiori.ui.lyrics.SharedRubyLyricsView
+import com.asahi.shiori.ui.lyrics.LyricStyleConfig
+import com.asahi.shiori.ui.lyrics.LyricView
+import com.asahi.shiori.ui.lyrics.VerticalLyricView
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import com.asahi.shiori.ui.theme.FlamingoTheme
@@ -292,9 +301,13 @@ fun ShioriFloatingPlayerBar(
 
 /**
  * Shared Immersive Two-Pane Now Playing stage for Desktop and Samsung DeX / Tablets.
- * Features a luminous blurred-artwork ambient backdrop, watercolor cover cross-drift with
- * pause-shrink depth, floating Horizontal / Vertical CJK Ruby lyrics, and an optical
- * rack-focus frosted glass output & volume overlay.
+ * Mirrors Android's [com.asahi.shiori.ui.nowplaying.NowPlayingLandscapeLayout]:
+ * - Minimal centered top dismiss pill (no extra top-right button).
+ * - Left pane: cover with pause-shrink & cross-drift, metadata + star, pill scrubber + quality badge,
+ *   clean 3-button transport (Prev / Play-Pause / Next), inline translucent volume bar, and 3-anchor mode bar.
+ * - Right pane: Android's real [LyricView] / [VerticalLyricView] (vertical CJK controlled by settings +
+ *   auto CJK detection) with a single bottom-start [TranslationFuriganaButton] (tap = translation,
+ *   long-press / right-click = furigana), or Queue with Shuffle/Repeat in the header.
  */
 @Composable
 fun ShioriSharedNowPlayingView(
@@ -315,11 +328,10 @@ fun ShioriSharedNowPlayingView(
     onRemoveFromQueue: (Int) -> Unit,
     onToggleRuby: () -> Unit,
     onToggleTranslation: () -> Unit,
-    onToggleVerticalCjk: () -> Unit,
+    onToggleVerticalCjk: () -> Unit = {},
     showVolumeSlider: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val strings = LocalShioriStrings.current
     val metrics = LocalWindowMetrics.current
     val useTwoPane = metrics.useTwoPaneNowPlaying || metrics.widthDp >= 780.dp
     var rightTab by remember { mutableStateOf(NowPlayingRightTab.LYRICS) }
@@ -328,6 +340,7 @@ fun ShioriSharedNowPlayingView(
     val cjkVerticalEligible = remember(state.lyrics) {
         VerticalLyricHelper.isCjkVerticalEligible(state.lyrics)
     }
+    val useVerticalCjk = settings.landscapeVerticalCjkEnabled && cjkVerticalEligible
 
     val stageBlur by animateDpAsState(
         targetValue = if (showOutputCard) 18.dp else 0.dp,
@@ -358,29 +371,54 @@ fun ShioriSharedNowPlayingView(
                     scaleY = stageScale
                 }
                 .then(if (stageBlur > 0.5.dp) Modifier.blur(stageBlur) else Modifier)
-                .padding(horizontal = 32.dp, vertical = 18.dp)
+                .padding(horizontal = 32.dp, vertical = 14.dp)
         ) {
-            NowPlayingTopHeader(
-                collapseLabel = strings.collapseNowPlaying,
-                onCollapse = onCollapse
-            )
+            // Centered translucent dismiss handle pill matching Android NowPlayingLandscapeLayout
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCollapse
+                        )
+                        .padding(horizontal = 24.dp, vertical = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .overlayEffect()
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x4DFFFFFF))
+                    )
+                }
+            }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (useTwoPane) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(40.dp),
+                    horizontalArrangement = Arrangement.spacedBy(36.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     NowPlayingLeftStage(
                         state = state,
                         positionMs = positionMs,
+                        settings = settings,
                         isFavorite = isFavorite,
                         rightTab = rightTab,
                         outputCardOpen = showOutputCard,
+                        showVolumeSlider = showVolumeSlider,
                         onSelectTab = { rightTab = it },
                         onToggleOutputCard = { showOutputCard = !showOutputCard },
                         onToggleFavorite = onToggleFavorite,
@@ -388,11 +426,10 @@ fun ShioriSharedNowPlayingView(
                         onPrevious = onPrevious,
                         onNext = onNext,
                         onSeekTo = onSeekTo,
-                        onToggleShuffle = onToggleShuffle,
-                        onCycleRepeat = onCycleRepeat,
+                        onVolumeChange = onVolumeChange,
                         compact = false,
                         modifier = Modifier
-                            .weight(0.44f)
+                            .weight(0.43f)
                             .fillMaxHeight()
                     )
                     NowPlayingRightStage(
@@ -400,15 +437,16 @@ fun ShioriSharedNowPlayingView(
                         state = state,
                         positionMs = positionMs,
                         settings = settings,
-                        cjkVerticalEligible = cjkVerticalEligible,
+                        useVerticalCjk = useVerticalCjk,
                         onSeekTo = onSeekTo,
+                        onToggleShuffle = onToggleShuffle,
+                        onCycleRepeat = onCycleRepeat,
                         onSkipToQueueIndex = onSkipToQueueIndex,
                         onRemoveFromQueue = onRemoveFromQueue,
                         onToggleRuby = onToggleRuby,
                         onToggleTranslation = onToggleTranslation,
-                        onToggleVerticalCjk = onToggleVerticalCjk,
                         modifier = Modifier
-                            .weight(0.56f)
+                            .weight(0.57f)
                             .fillMaxHeight()
                     )
                 }
@@ -422,9 +460,11 @@ fun ShioriSharedNowPlayingView(
                     NowPlayingLeftStage(
                         state = state,
                         positionMs = positionMs,
+                        settings = settings,
                         isFavorite = isFavorite,
                         rightTab = rightTab,
                         outputCardOpen = showOutputCard,
+                        showVolumeSlider = showVolumeSlider,
                         onSelectTab = { rightTab = it },
                         onToggleOutputCard = { showOutputCard = !showOutputCard },
                         onToggleFavorite = onToggleFavorite,
@@ -432,8 +472,7 @@ fun ShioriSharedNowPlayingView(
                         onPrevious = onPrevious,
                         onNext = onNext,
                         onSeekTo = onSeekTo,
-                        onToggleShuffle = onToggleShuffle,
-                        onCycleRepeat = onCycleRepeat,
+                        onVolumeChange = onVolumeChange,
                         compact = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -442,13 +481,14 @@ fun ShioriSharedNowPlayingView(
                         state = state,
                         positionMs = positionMs,
                         settings = settings,
-                        cjkVerticalEligible = cjkVerticalEligible,
+                        useVerticalCjk = useVerticalCjk,
                         onSeekTo = onSeekTo,
+                        onToggleShuffle = onToggleShuffle,
+                        onCycleRepeat = onCycleRepeat,
                         onSkipToQueueIndex = onSkipToQueueIndex,
                         onRemoveFromQueue = onRemoveFromQueue,
                         onToggleRuby = onToggleRuby,
                         onToggleTranslation = onToggleTranslation,
-                        onToggleVerticalCjk = onToggleVerticalCjk,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -538,64 +578,14 @@ private fun AmbientArtworkBackdrop(
 }
 
 @Composable
-private fun NowPlayingTopHeader(
-    collapseLabel: String,
-    onCollapse: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(34.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .clip(CircleShape)
-                .clickable(onClick = onCollapse)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(44.dp)
-                    .height(4.5.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.34f))
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.11f))
-                .clickable(onClick = onCollapse)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = ShioriIcons.ExpandMore,
-                contentDescription = collapseLabel,
-                tint = Color.White.copy(alpha = 0.86f),
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = collapseLabel,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.86f)
-            )
-        }
-    }
-}
-
-@Composable
 private fun NowPlayingLeftStage(
     state: SharedPlaybackState,
     positionMs: Long,
+    settings: AppSettings,
     isFavorite: Boolean,
     rightTab: NowPlayingRightTab,
     outputCardOpen: Boolean,
+    showVolumeSlider: Boolean,
     onSelectTab: (NowPlayingRightTab) -> Unit,
     onToggleOutputCard: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -603,8 +593,7 @@ private fun NowPlayingLeftStage(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeekTo: (Long) -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
     compact: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -629,7 +618,7 @@ private fun NowPlayingLeftStage(
         animationSpec = ShioriMotion.lyricalTween(420),
         label = "cover_shadow"
     )
-    val artworkShape = remember { FlamingoRoundedCornerShape(18.dp) }
+    val artworkShape = remember { FlamingoRoundedCornerShape(12.dp) }
 
     Column(
         modifier = modifier,
@@ -679,7 +668,7 @@ private fun NowPlayingLeftStage(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
 
         Column(
@@ -697,44 +686,42 @@ private fun NowPlayingLeftStage(
                     ShioriCoverArt(
                         artworkUri = state.currentTrack?.artworkUri,
                         contentDescription = state.currentTrack?.title,
-                        cornerRadius = 12.dp,
+                        cornerRadius = 10.dp,
                         placeholderIconSize = 26.dp,
-                        modifier = Modifier.size(60.dp)
+                        modifier = Modifier.size(58.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state.currentTrack?.title ?: strings.notPlaying,
-                        fontSize = if (compact) 19.sp else 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.3).sp,
+                        fontSize = if (compact) 18.sp else 20.sp,
+                        fontWeight = FontWeight.Medium,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = state.currentTrack?.let { track ->
-                            if (track.album.isNotBlank()) "${track.artist} — ${track.album}" else track.artist
-                        }.orEmpty(),
-                        fontSize = 14.sp,
-                        color = Color.White.copy(alpha = 0.72f),
+                        text = state.currentTrack?.artist.orEmpty(),
+                        fontSize = if (compact) 14.sp else 16.sp,
+                        color = Color.White.copy(alpha = 0.56f),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.overlayEffect()
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = if (isFavorite) 0.22f else 0.11f))
+                        .background(Color.White.copy(alpha = if (isFavorite) 0.22f else 0.12f))
                         .clickable(onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isFavorite) ShioriIcons.Star else ShioriIcons.StarBorder,
                         contentDescription = strings.actionToggleFavorite,
-                        tint = if (isFavorite) colors.primary else Color.White.copy(alpha = 0.84f),
-                        modifier = Modifier.size(20.dp)
+                        tint = if (isFavorite) colors.primary else Color.White.copy(alpha = 0.86f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -749,7 +736,9 @@ private fun NowPlayingLeftStage(
                 onSeekCommit = { frac ->
                     onSeekTo(ScrubberMath.positionMsForFraction(frac, safeDuration))
                 },
-                activeColor = Color.White.copy(alpha = 0.94f),
+                restingHeight = 6.dp,
+                activeHeight = 9.5.dp,
+                activeColor = Color.White.copy(alpha = 0.92f),
                 trackColor = Color.White.copy(alpha = 0.24f),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -763,7 +752,8 @@ private fun NowPlayingLeftStage(
                     text = formatSharedDurationMs(displayPosMs),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.64f)
+                    color = Color.White.copy(alpha = 0.62f),
+                    modifier = Modifier.overlayEffect()
                 )
                 ShioriQualityBadge(
                     quality = state.audioQuality,
@@ -773,67 +763,118 @@ private fun NowPlayingLeftStage(
                     text = "-${formatSharedDurationMs(remainingMs)}",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.64f)
+                    color = Color.White.copy(alpha = 0.62f),
+                    modifier = Modifier.overlayEffect()
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (compact) 6.dp else 14.dp))
 
+            // Clean 3-button transport matching Android NowPlayingLandscapeLayout
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                NowPlayingModeButton(
-                    icon = ShioriIcons.Shuffle,
-                    contentDescription = if (state.shuffleEnabled) strings.shuffleOn else strings.shuffleOff,
-                    active = state.shuffleEnabled,
-                    onClick = onToggleShuffle
-                )
-                IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
+                IconButton(
+                    onClick = onPrevious,
+                    modifier = Modifier.size(if (compact) 48.dp else 56.dp)
+                ) {
                     Icon(
                         imageVector = ShioriIcons.SkipPrevious,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(if (compact) 32.dp else 38.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(if (compact) 28.dp else 38.dp))
                 Box(
                     modifier = Modifier
-                        .size(58.dp)
+                        .size(if (compact) 48.dp else 56.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
                         .clickable(onClick = onTogglePlayPause),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (state.isPlaying) ShioriIcons.Pause else ShioriIcons.Play,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp)
-                    )
+                    AnimatedContent(
+                        targetState = state.isPlaying,
+                        transitionSpec = {
+                            (scaleIn(initialScale = 0.3f) + fadeIn()) togetherWith
+                                (scaleOut(targetScale = 0.3f) + fadeOut())
+                        },
+                        label = "nowplaying_play_pause_morph"
+                    ) { playing ->
+                        Icon(
+                            imageVector = if (playing) ShioriIcons.Pause else ShioriIcons.Play,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 34.dp else 40.dp)
+                        )
+                    }
                 }
-                IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
+                Spacer(modifier = Modifier.width(if (compact) 28.dp else 38.dp))
+                IconButton(
+                    onClick = onNext,
+                    modifier = Modifier.size(if (compact) 48.dp else 56.dp)
+                ) {
                     Icon(
                         imageVector = ShioriIcons.SkipNext,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(if (compact) 32.dp else 38.dp)
                     )
                 }
-                NowPlayingModeButton(
-                    icon = if (state.repeatMode == RepeatMode.ONE) ShioriIcons.RepeatOne else ShioriIcons.Repeat,
-                    contentDescription = when (state.repeatMode) {
-                        RepeatMode.OFF -> strings.repeatOff
-                        RepeatMode.ALL -> strings.repeatAll
-                        RepeatMode.ONE -> strings.repeatOne
-                    },
-                    active = state.repeatMode != RepeatMode.OFF,
-                    onClick = onCycleRepeat
-                )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            if (showVolumeSlider && settings.nowPlayingShowVolumeBar && !compact) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .overlayEffect()
+                        .alpha(0.55f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = ShioriIcons.VolumeOff,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(17.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onVolumeChange(0f) }
+                            )
+                    )
+                    FlamingoPillScrubber(
+                        fraction = state.volume,
+                        enabled = true,
+                        onPreviewFraction = onVolumeChange,
+                        onSeekCommit = onVolumeChange,
+                        restingHeight = 6.dp,
+                        activeHeight = 9.dp,
+                        touchHeight = 22.dp,
+                        activeColor = Color.White.copy(alpha = 0.92f),
+                        trackColor = Color.White.copy(alpha = 0.24f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = ShioriIcons.VolumeUp,
+                        contentDescription = strings.volume,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onVolumeChange(1f) }
+                            )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -869,88 +910,123 @@ private fun NowPlayingRightStage(
     state: SharedPlaybackState,
     positionMs: Long,
     settings: AppSettings,
-    cjkVerticalEligible: Boolean,
+    useVerticalCjk: Boolean,
     onSeekTo: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
     onSkipToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onToggleRuby: () -> Unit,
     onToggleTranslation: () -> Unit,
-    onToggleVerticalCjk: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val strings = LocalShioriStrings.current
+    val currentPosMs by rememberUpdatedState(positionMs)
+    val lyricOffsetMs = settings.effectiveLyricOffsetMs(state.currentTrack?.uri.orEmpty())
+    val lyricStyleConfig = remember(settings) {
+        LyricStyleConfig(
+            fontSizeSp = settings.lyricFontSizeSp,
+            weight = settings.lyricWeight,
+            lineBalance = settings.lyricLineBalance,
+            showFurigana = settings.lyricFuriganaEnabled,
+            showTranslation = settings.nowPlayingTranslation,
+            blurEnabled = settings.lyricBlurEffect
+        )
+    }
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        AnimatedContent(
-            targetState = tab,
-            transitionSpec = {
-                (fadeIn(ShioriMotion.lyricalTween(380)) +
-                    slideInVertically(ShioriMotion.lyricalTween(420)) { it / 28 }) togetherWith
-                    (fadeOut(ShioriMotion.lyricalTween(240)) +
-                        slideOutVertically(ShioriMotion.lyricalTween(260)) { -it / 32 })
-            },
-            label = "now_playing_right_pane",
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) { activeTab ->
-            when (activeTab) {
-                NowPlayingRightTab.LYRICS -> SharedRubyLyricsView(
-                    lyrics = state.lyrics,
-                    activeLineIndex = state.activeLyricIndex,
-                    positionMs = positionMs,
-                    durationMs = state.durationMs,
-                    showRuby = settings.lyricFuriganaEnabled,
-                    showTranslation = settings.nowPlayingTranslation,
-                    verticalCjkMode = settings.landscapeVerticalCjkEnabled,
-                    blurEnabled = settings.lyricBlurEffect,
-                    onSeekTo = onSeekTo,
-                    modifier = Modifier.fillMaxSize()
-                )
+    AnimatedContent(
+        targetState = tab,
+        transitionSpec = {
+            (fadeIn(ShioriMotion.lyricalTween(380)) +
+                slideInVertically(ShioriMotion.lyricalTween(420)) { it / 28 }) togetherWith
+                (fadeOut(ShioriMotion.lyricalTween(240)) +
+                    slideOutVertically(ShioriMotion.lyricalTween(260)) { -it / 32 })
+        },
+        label = "now_playing_right_pane",
+        modifier = modifier
+    ) { activeTab ->
+        when (activeTab) {
+            NowPlayingRightTab.LYRICS -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (useVerticalCjk) {
+                        VerticalLyricView(
+                            lyrics = state.lyrics,
+                            activeLyricIndex = state.activeLyricIndex,
+                            positionProvider = { currentPosMs },
+                            lyricTimeOffsetMs = lyricOffsetMs,
+                            isPlaying = state.isPlaying,
+                            isVisible = true,
+                            config = lyricStyleConfig,
+                            onSeekLine = onSeekTo,
+                            positionMs = positionMs,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = 52.dp)
+                        )
+                    } else {
+                        LyricView(
+                            lyrics = state.lyrics,
+                            activeLyricIndex = state.activeLyricIndex,
+                            positionProvider = { currentPosMs },
+                            lyricTimeOffsetMs = lyricOffsetMs,
+                            isPlaying = state.isPlaying,
+                            isVisible = true,
+                            config = lyricStyleConfig,
+                            compactHeight = false,
+                            applyInternalFade = false,
+                            onSeekLine = onSeekTo,
+                            onBackgroundTap = {},
+                            positionMs = positionMs,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = 52.dp)
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0f to Color.Transparent,
+                                            0.06f to Color.Black,
+                                            0.80f to Color.Black,
+                                            0.94f to Color.Transparent,
+                                            1f to Color.Transparent
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                        )
+                    }
 
-                NowPlayingRightTab.QUEUE -> NowPlayingQueuePane(
-                    queue = state.queue,
-                    currentIndex = state.currentIndex,
-                    onSkipToQueueIndex = onSkipToQueueIndex,
-                    onRemoveFromQueue = onRemoveFromQueue,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        androidx.compose.animation.AnimatedVisibility(
-            visible = tab == NowPlayingRightTab.LYRICS && !state.lyrics.isEmpty,
-            enter = fadeIn(ShioriMotion.lyricalTween(280)),
-            exit = fadeOut(ShioriMotion.lyricalTween(200))
-        ) {
-            Row(
-                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                NowPlayingLyricPill(
-                    label = "文あ",
-                    active = settings.nowPlayingTranslation,
-                    onClick = onToggleTranslation
-                )
-                if (state.lyrics.hasRuby) {
-                    NowPlayingLyricPill(
-                        label = strings.lyricsRuby,
-                        active = settings.lyricFuriganaEnabled,
-                        onClick = onToggleRuby
-                    )
+                    // Single Android-authentic Translation / Furigana button (tap = translation, long-press / right-click = furigana)
+                    if (state.lyrics.hasTranslation || state.lyrics.hasRuby) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(horizontal = 24.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            TranslationFuriganaButton(
+                                isTranslateOn = settings.nowPlayingTranslation,
+                                hasRuby = state.lyrics.hasRuby,
+                                isFuriganaOn = settings.lyricFuriganaEnabled,
+                                onToggleTranslation = onToggleTranslation,
+                                onToggleFurigana = onToggleRuby
+                            )
+                        }
+                    }
                 }
-                if (cjkVerticalEligible) {
-                    NowPlayingLyricPill(
-                        label = strings.lyricsVerticalCjk,
-                        active = settings.landscapeVerticalCjkEnabled,
-                        onClick = onToggleVerticalCjk
-                    )
-                }
             }
+
+            NowPlayingRightTab.QUEUE -> NowPlayingQueuePane(
+                queue = state.queue,
+                currentIndex = state.currentIndex,
+                shuffleEnabled = state.shuffleEnabled,
+                repeatMode = state.repeatMode,
+                onToggleShuffle = onToggleShuffle,
+                onCycleRepeat = onCycleRepeat,
+                onSkipToQueueIndex = onSkipToQueueIndex,
+                onRemoveFromQueue = onRemoveFromQueue,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -959,6 +1035,10 @@ private fun NowPlayingRightStage(
 private fun NowPlayingQueuePane(
     queue: List<MediaTrack>,
     currentIndex: Int,
+    shuffleEnabled: Boolean,
+    repeatMode: RepeatMode,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
     onSkipToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -976,18 +1056,41 @@ private fun NowPlayingQueuePane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = strings.upNext,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.2).sp,
-                color = Color.White
-            )
-            Text(
-                text = strings.songsCountFormat(queue.size),
-                fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.56f)
-            )
+            Column {
+                Text(
+                    text = strings.upNext,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
+                    color = Color.White
+                )
+                Text(
+                    text = strings.songsCountFormat(queue.size),
+                    fontSize = 12.5.sp,
+                    color = Color.White.copy(alpha = 0.56f)
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NowPlayingQueueToggleButton(
+                    icon = ShioriIcons.Shuffle,
+                    contentDescription = if (shuffleEnabled) strings.shuffleOn else strings.shuffleOff,
+                    active = shuffleEnabled,
+                    onClick = onToggleShuffle
+                )
+                NowPlayingQueueToggleButton(
+                    icon = if (repeatMode == RepeatMode.ONE) ShioriIcons.RepeatOne else ShioriIcons.Repeat,
+                    contentDescription = when (repeatMode) {
+                        RepeatMode.OFF -> strings.repeatOff
+                        RepeatMode.ALL -> strings.repeatAll
+                        RepeatMode.ONE -> strings.repeatOne
+                    },
+                    active = repeatMode != RepeatMode.OFF,
+                    onClick = onCycleRepeat
+                )
+            }
         }
 
         if (queue.isEmpty()) {
@@ -1025,7 +1128,7 @@ private fun NowPlayingQueueRow(
     onRemove: () -> Unit
 ) {
     val strings = LocalShioriStrings.current
-    val rowShape = remember { FlamingoRoundedCornerShape(14.dp) }
+    val rowShape = remember { FlamingoRoundedCornerShape(12.dp) }
 
     Row(
         modifier = Modifier
@@ -1043,7 +1146,7 @@ private fun NowPlayingQueueRow(
         ShioriCoverArt(
             artworkUri = track.artworkUri,
             contentDescription = track.title,
-            cornerRadius = 9.dp,
+            cornerRadius = 8.dp,
             placeholderIconSize = 18.dp,
             modifier = Modifier.size(44.dp)
         )
@@ -1220,25 +1323,27 @@ private fun NowPlayingOutputGlassOverlay(
 }
 
 @Composable
-private fun NowPlayingModeButton(
+private fun NowPlayingQueueToggleButton(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val shape = remember { FlamingoRoundedCornerShape(10.dp) }
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(if (active) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+            .width(42.dp)
+            .height(34.dp)
+            .clip(shape)
+            .background(if (active) Color.White.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.14f), shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) Color.White else Color.White.copy(alpha = 0.54f),
-            modifier = Modifier.size(20.dp)
+            tint = if (active) Color(0xFF14161C) else Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.size(19.dp)
         )
     }
 }
@@ -1250,44 +1355,22 @@ private fun NowPlayingAnchorIcon(
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val shape = remember { FlamingoRoundedCornerShape(10.dp) }
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (active) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+            .size(38.dp)
+            .clip(shape)
+            .background(if (active) Color.White.copy(alpha = 0.22f) else Color.Transparent, shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) Color.White else Color.White.copy(alpha = 0.56f),
-            modifier = Modifier.size(21.dp)
-        )
-    }
-}
-
-@Composable
-private fun NowPlayingLyricPill(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(
-                if (active) Color.White.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.12f)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (active) Color(0xFF14161C) else Color.White.copy(alpha = 0.84f)
+            tint = if (active) Color.White else Color.White.copy(alpha = 0.62f),
+            modifier = Modifier
+                .size(21.dp)
+                .then(if (!active) Modifier.overlayEffect() else Modifier)
         )
     }
 }

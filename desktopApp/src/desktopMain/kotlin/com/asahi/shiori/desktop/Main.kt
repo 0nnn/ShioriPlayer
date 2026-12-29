@@ -65,6 +65,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.jetbrains.skia.Image as SkiaImage
 import java.awt.Dimension
+import java.awt.datatransfer.DataFlavor
+import java.awt.dnd.DnDConstants
+import java.awt.dnd.DropTarget
+import java.awt.dnd.DropTargetAdapter
+import java.awt.dnd.DropTargetDropEvent
 import java.io.File
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
@@ -103,6 +108,59 @@ fun main() = application {
         icon = windowIcon
     ) {
         window.minimumSize = Dimension(680, 540)
+        DisposableEffect(window) {
+            val dropTarget = DropTarget(
+                window.contentPane,
+                DnDConstants.ACTION_COPY,
+                object : DropTargetAdapter() {
+                    override fun drop(dtde: DropTargetDropEvent) {
+                        runCatching {
+                            if (!dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                                dtde.rejectDrop()
+                                return
+                            }
+                            dtde.acceptDrop(DnDConstants.ACTION_COPY)
+                            @Suppress("UNCHECKED_CAST")
+                            val dropped = dtde.transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
+                                ?: emptyList()
+                            dtde.dropComplete(true)
+                            if (dropped.isNotEmpty()) {
+                                appScope.launch {
+                                    val dirs = linkedSetOf<File>()
+                                    val audioFiles = mutableListOf<File>()
+                                    for (entry in dropped) {
+                                        if (entry.isDirectory) {
+                                            dirs.add(entry)
+                                        } else if (entry.isFile && entry.extension.lowercase() in DesktopAudioScanner.SUPPORTED_EXTENSIONS) {
+                                            audioFiles.add(entry)
+                                            entry.parentFile?.let(dirs::add)
+                                        }
+                                    }
+                                    for (dir in dirs) {
+                                        libraryRepo.addMusicFolder(dir)
+                                    }
+                                    val firstDroppedUri = audioFiles.firstOrNull()?.toURI()?.toString()
+                                    if (firstDroppedUri != null) {
+                                        val all = libraryRepo.tracks.value
+                                        val match = all.firstOrNull { it.uri == firstDroppedUri }
+                                        if (match != null) {
+                                            playbackController.playTrack(match, all)
+                                        }
+                                    }
+                                }
+                            }
+                        }.onFailure {
+                            runCatching { dtde.dropComplete(false) }
+                        }
+                    }
+                },
+                true
+            )
+            onDispose {
+                dropTarget.isActive = false
+                window.contentPane.dropTarget = null
+            }
+        }
         ShioriDesktopApp(
             settingsStore = settingsStore,
             libraryRepo = libraryRepo,

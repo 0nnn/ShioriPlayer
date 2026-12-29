@@ -1,6 +1,5 @@
 package com.asahi.shiori.ui.lyrics
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -46,20 +45,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.R
 import com.asahi.shiori.lyrics.model.LyricAlignment
 import com.asahi.shiori.lyrics.model.LyricLine
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.playback.findActiveLyricIndex
-import com.asahi.shiori.ui.components.FlamingoHaptics
-import com.asahi.shiori.ui.components.LocalHapticEnabled
+import com.asahi.shiori.ui.components.platformSupportsBlur
+import com.asahi.shiori.ui.components.rememberPlatformHapticClick
+import com.asahi.shiori.ui.strings.LocalShioriStrings
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -87,8 +84,8 @@ fun LyricView(
     contentAlphaProvider: () -> Float = { 1f },
     onUserScrollingChanged: (Boolean) -> Unit = {}
 ) {
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val hapticClick = rememberPlatformHapticClick()
+    val strings = LocalShioriStrings.current
     val density = LocalDensity.current
 
     if (lyrics.isEmpty) {
@@ -105,7 +102,7 @@ fun LyricView(
                 )
         ) {
             Text(
-                text = stringResource(id = R.string.tip_no_lyrics),
+                text = strings.noLyrics,
                 fontSize = 18.sp,
                 color = Color.White.copy(alpha = 0.85f)
             )
@@ -124,7 +121,7 @@ fun LyricView(
     val subTextSizeSp = remember(config.fontSizeSp) {
         (config.fontSizeSp * 0.60f).coerceIn(14f, 24f).roundToInt()
     }
-    val supportBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportBlur = platformSupportsBlur()
 
     val isScrubPreviewing = scrubPreviewPositionMs != null
     val effectiveActiveIndex = remember(activeLyricIndex, scrubPreviewPositionMs, lyrics.lines, lyricTimeOffsetMs) {
@@ -330,7 +327,7 @@ fun LyricView(
                 timeMsProvider = { frameTimeMs.longValue },
                 measurer = measurer,
                 onClick = {
-                    FlamingoHaptics.click(view, hapticEnabled)
+                    hapticClick()
                     scrollController.resumeImmediately(index)
                     val targetSeekMs = (line.startMs - lyricTimeOffsetMs).coerceAtLeast(0L)
                     onSeekLine(targetSeekMs)

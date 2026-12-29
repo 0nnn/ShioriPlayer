@@ -37,7 +37,6 @@ kotlin {
                 implementation(compose.material3)
                 implementation(compose.ui)
                 implementation(compose.animation)
-                implementation(libs.coil.compose)
             }
         }
 
@@ -45,6 +44,7 @@ kotlin {
             val androidMain by getting {
                 dependencies {
                     implementation(libs.androidx.core.ktx)
+                    implementation(libs.coil.compose)
                 }
             }
         }

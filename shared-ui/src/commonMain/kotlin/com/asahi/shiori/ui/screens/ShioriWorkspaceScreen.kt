@@ -27,8 +27,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.focusable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,6 +103,11 @@ fun ShioriWorkspaceScreen(
     var favoritesQuery by remember { mutableStateOf("") }
     var recentQuery by remember { mutableStateOf("") }
     var nowPlayingExpanded by remember { mutableStateOf(false) }
+    val workspaceFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { workspaceFocus.requestFocus() }
+    }
 
     val sortedAndFilteredSongs = remember(tracks, settings.songSortOrder, settings.sortDescending, songsQuery) {
         val sorted = LibraryAggregator.sortTracks(tracks, settings.songSortOrder, settings.sortDescending)
@@ -136,6 +153,83 @@ fun ShioriWorkspaceScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(androidx.compose.ui.graphics.Color.Black)
+                            .focusRequester(workspaceFocus)
+                            .focusable()
+                            .onKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                when (event.key) {
+                                    Key.Escape -> when {
+                                        nowPlayingExpanded -> {
+                                            nowPlayingExpanded = false
+                                            true
+                                        }
+                                        selectedAlbum != null -> {
+                                            selectedAlbum = null
+                                            true
+                                        }
+                                        selectedArtist != null -> {
+                                            selectedArtist = null
+                                            true
+                                        }
+                                        selectedPlaylistId != null -> {
+                                            selectedPlaylistId = null
+                                            true
+                                        }
+                                        else -> false
+                                    }
+
+                                    Key.Spacebar -> if (playbackState.currentTrack != null) {
+                                        playbackPort.togglePlayPause()
+                                        true
+                                    } else {
+                                        false
+                                    }
+
+                                    Key.DirectionLeft -> if (playbackState.currentTrack != null) {
+                                        if (event.isCtrlPressed || event.isAltPressed) {
+                                            playbackPort.seekToPrevious()
+                                        } else {
+                                            playbackPort.seekTo((positionMs - 5_000L).coerceAtLeast(0L))
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+
+                                    Key.DirectionRight -> if (playbackState.currentTrack != null) {
+                                        if (event.isCtrlPressed || event.isAltPressed) {
+                                            playbackPort.seekToNext()
+                                        } else {
+                                            playbackPort.seekTo(
+                                                (positionMs + 5_000L).coerceAtMost(playbackState.durationMs.coerceAtLeast(0L))
+                                            )
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+
+                                    Key.L -> if (playbackState.currentTrack != null) {
+                                        nowPlayingExpanded = !nowPlayingExpanded
+                                        true
+                                    } else {
+                                        false
+                                    }
+
+                                    Key.F -> if (event.isCtrlPressed || event.isMetaPressed) {
+                                        nowPlayingExpanded = false
+                                        selectedAlbum = null
+                                        selectedArtist = null
+                                        selectedPlaylistId = null
+                                        selectedDestination = ShioriNavDestination.SONGS
+                                        true
+                                    } else {
+                                        false
+                                    }
+
+                                    else -> false
+                                }
+                            }
                     ) {
                         val layer1Corner = ShioriMotion.layer1CornerFor(sheetExpandProgress)
                         val layer1Scale = ShioriMotion.layer1ScaleFor(sheetExpandProgress)

@@ -80,6 +80,7 @@ import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.ui.components.FlamingoHaptics
 import com.asahi.shiori.ui.components.LocalHapticEnabled
 import com.asahi.shiori.ui.components.MusicQualityIndicator
+import com.asahi.shiori.ui.components.TranslationFuriganaButton
 import com.asahi.shiori.ui.components.effects.cutoutEffect
 import com.asahi.shiori.ui.components.effects.overlayEffect
 import kotlin.math.abs
@@ -516,85 +517,6 @@ fun NowPlayingControls(
                     onUserInteract()
                 }
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun TranslationFuriganaButton(
-    isTranslateOn: Boolean,
-    hasRuby: Boolean,
-    isFuriganaOn: Boolean,
-    onToggleTranslation: () -> Unit,
-    onToggleFurigana: () -> Unit,
-    buttonSize: Dp = 40.dp,
-    modifier: Modifier = Modifier
-) {
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
-    val showKanaState = hasRuby && isFuriganaOn
-    val translateBgAlpha by animateFloatAsState(
-        targetValue = if (isTranslateOn) 0.90f else 0.16f,
-        animationSpec = tween(180),
-        label = "translate_btn_bg_alpha"
-    )
-    val iconSize = (buttonSize.value * 0.525f).dp
-    val cornerSize = (buttonSize.value * 0.30f).dp
-
-    Box(
-        modifier = modifier
-            .size(buttonSize)
-            .combinedClickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-                onClick = {
-                    FlamingoHaptics.click(view, hapticEnabled)
-                    onToggleTranslation()
-                },
-                onLongClick = if (hasRuby) {
-                    {
-                        FlamingoHaptics.longClick(view, hapticEnabled)
-                        onToggleFurigana()
-                    }
-                } else null
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .clip(RoundedCornerShape(cornerSize))
-                .background(Color.White.copy(alpha = translateBgAlpha)),
-            contentAlignment = Alignment.Center
-        ) {
-            AnimatedContent(
-                targetState = showKanaState,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
-                label = "translate_furigana_glyph"
-            ) { showKana ->
-                val useCutout = translateBgAlpha > 0.5f
-                if (showKana) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_nowplaying_translate_furi),
-                        contentDescription = stringResource(id = R.string.nowplaying_furigana_desc),
-                        tint = if (useCutout) Color.White else Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier
-                            .size(iconSize)
-                            .cutoutEffect(enabled = useCutout)
-                    )
-                } else {
-                    Icon(
-                        imageVector = ShioriIcons.Translate,
-                        contentDescription = "Translation",
-                        tint = if (useCutout) Color.White else Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier
-                            .size(iconSize)
-                            .cutoutEffect(enabled = useCutout)
-                    )
-                }
-            }
         }
     }
 }

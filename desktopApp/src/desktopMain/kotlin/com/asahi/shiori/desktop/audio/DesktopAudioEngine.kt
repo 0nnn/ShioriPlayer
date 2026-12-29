@@ -90,6 +90,15 @@ class DesktopAudioEngine : AutoCloseable {
     @Volatile
     private var workerThread: Thread? = null
 
+    private val shutdownHook = Thread {
+        runCatching { activeProcess?.destroyForcibly() }
+        runCatching { activeLine?.close() }
+    }
+
+    init {
+        runCatching { Runtime.getRuntime().addShutdownHook(shutdownHook) }
+    }
+
     fun setLinearGain(gain: Float) {
         linearGain = gain.coerceIn(0f, 4f)
     }

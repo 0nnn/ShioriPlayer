@@ -36,3 +36,18 @@ actual fun rememberPlatformHapticTick(): () -> Unit {
         }
     }
 }
+
+@Composable
+actual fun rememberPlatformHapticLongClick(): () -> Unit {
+    val view = LocalView.current
+    val enabled = LocalHapticEnabled.current
+    return remember(view, enabled) {
+        {
+            if (enabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        }
+    }
+}
+
+actual fun platformSupportsBlur(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S

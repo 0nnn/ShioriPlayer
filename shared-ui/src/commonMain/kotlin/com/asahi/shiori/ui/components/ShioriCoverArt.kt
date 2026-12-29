@@ -12,16 +12,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import com.asahi.shiori.ui.theme.FlamingoTheme
 
 /**
- * Multiplatform cover artwork component powered by Coil3 (`file://` on Desktop,
- * `content://` & `file://` on Android) with Shiori squircle clipping and hairline border.
+ * Multiplatform cover artwork component:
+ * - Android (`content://` & `file://`): Coil3 `AsyncImage`.
+ * - Desktop (`file:` URIs & native Windows/Linux paths): native Skiko decoder with LRU cache.
  */
 @Composable
 fun ShioriCoverArt(
@@ -57,12 +56,18 @@ fun ShioriCoverArt(
             modifier = Modifier.size(placeholderIconSize)
         )
         if (!artworkUri.isNullOrBlank()) {
-            AsyncImage(
-                model = artworkUri,
+            PlatformCoverArtworkImage(
+                artworkUri = artworkUri,
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         }
     }
 }
+
+@Composable
+internal expect fun PlatformCoverArtworkImage(
+    artworkUri: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier
+)

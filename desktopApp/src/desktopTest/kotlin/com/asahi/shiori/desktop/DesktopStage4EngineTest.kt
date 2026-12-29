@@ -159,6 +159,25 @@ class DesktopStage4EngineTest {
         assertTrue("shiori_icon.ico should be bundled", ico != null && ico.size > 1024)
     }
 
+    @Test
+    fun audioScannerDetectsCaseInsensitiveFolderCover() {
+        val tempDir = Files.createTempDirectory("shiori-cover-test").toFile()
+        try {
+            val cover = File(tempDir, "Cover.PNG").apply { writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)) }
+            val wav = File(tempDir, "track.wav")
+            writeSilentWav(wav, durationSec = 2)
+
+            val scanner = DesktopAudioScanner(coverCacheDir = File(tempDir, "cache"))
+            val found = scanner.findFolderCover(tempDir)
+            assertEquals(cover.canonicalPath, found?.canonicalPath)
+
+            val scanned = scanner.readTrack(wav)
+            assertTrue("Expected artworkUri to point to Cover.PNG", scanned?.track?.artworkUri?.endsWith("Cover.PNG") == true)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun writeSilentWav(file: File, durationSec: Int) {
         val sampleRate = 44_100f
         val channels = 2
