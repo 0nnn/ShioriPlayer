@@ -243,7 +243,7 @@ fun ShioriAdaptiveShell(
                     ) {
                         content()
 
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = useSidebar && !sidebarExpanded,
                             enter = fadeIn(ShioriMotion.lyricalTween(ShioriMotion.NAV_DURATION_MS)) +
                                 slideInVertically(ShioriMotion.lyricalTween(ShioriMotion.NAV_DURATION_MS)) { -it / 2 },
