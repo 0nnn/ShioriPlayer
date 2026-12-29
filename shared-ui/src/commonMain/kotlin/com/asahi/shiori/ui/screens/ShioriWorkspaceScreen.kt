@@ -221,7 +221,7 @@ fun ShioriWorkspaceScreen(
                                         selectedAlbum = null
                                         selectedArtist = null
                                         selectedPlaylistId = null
-                                        selectedDestination = ShioriNavDestination.SONGS
+                                        selectedDestination = ShioriNavDestination.ALL_SONGS
                                         true
                                     } else {
                                         false
