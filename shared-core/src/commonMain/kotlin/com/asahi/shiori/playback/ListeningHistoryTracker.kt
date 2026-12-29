@@ -4,7 +4,7 @@ package com.asahi.shiori.playback
  * Pure JVM stateful accumulator tracking active playback time for the current track
  * to decide when a play event should be recorded into listening history.
  */
-internal class ListeningHistoryTracker {
+class ListeningHistoryTracker {
     private var trackUri: String? = null
     private var accumulatedMs: Long = 0L
     private var recorded: Boolean = false

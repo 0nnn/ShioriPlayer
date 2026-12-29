@@ -1,6 +1,7 @@
 package com.asahi.shiori.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,11 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,10 +40,13 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import com.asahi.shiori.domain.model.AppSettings
+import com.asahi.shiori.domain.LibraryAggregator
+import com.asahi.shiori.domain.model.MediaTrack
+import com.asahi.shiori.domain.model.SongSortOrder
 import com.asahi.shiori.domain.model.ThemeMode
-import com.asahi.shiori.lyrics.model.VerticalLyricHelper
 import com.asahi.shiori.lyrics.parser.LyricParser
+import com.asahi.shiori.playback.InMemoryPlaybackPort
+import com.asahi.shiori.playback.SharedPlaybackState
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
 import com.asahi.shiori.ui.components.ShioriIcons
@@ -51,9 +59,12 @@ import com.asahi.shiori.ui.theme.FlamingoTheme
 import com.asahi.shiori.ui.theme.LocalStablePaneWidthDp
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import com.asahi.shiori.ui.theme.calculateAdaptiveImageLayout
+import kotlinx.coroutines.delay
 import java.awt.Dimension
 
 private const val SampleRubyLrc = """
+[00:01.50]Please don't say "You are lazy"
+[00:01.50]请不要说 "你很懒惰"
 [00:04.38]だって{本当|ほんとう}はcrazy
 [00:04.38]因为其实是很狂热
 [00:06.95]{白鳥|はくちょう}たちはそう
@@ -61,6 +72,42 @@ private const val SampleRubyLrc = """
 [00:09.31]{見|み}えないとこでバタ{足|あし}するんです
 [00:09.31]表面平静却用力在水下拨动双脚
 """
+
+private val PreviewTracks = listOf(
+    MediaTrack(
+        id = "preview-1",
+        uri = "shiori://preview/dont-say-lazy",
+        title = "Don't say \"lazy\"",
+        artist = "桜高軽音部",
+        album = "K-ON! Music History's Box",
+        trackNumber = 1,
+        durationMs = 24_000L,
+        folderPath = "/Music/K-ON",
+        folderName = "K-ON"
+    ),
+    MediaTrack(
+        id = "preview-2",
+        uri = "shiori://preview/yoru-ni-kakeru",
+        title = "夜に駆ける",
+        artist = "YOASOBI",
+        album = "THE BOOK",
+        trackNumber = 1,
+        durationMs = 261_000L,
+        folderPath = "/Music/YOASOBI",
+        folderName = "YOASOBI"
+    ),
+    MediaTrack(
+        id = "preview-3",
+        uri = "shiori://preview/cagayake-girls",
+        title = "Cagayake! GIRLS",
+        artist = "桜高軽音部",
+        album = "K-ON! Music History's Box",
+        trackNumber = 2,
+        durationMs = 250_000L,
+        folderPath = "/Music/K-ON",
+        folderName = "K-ON"
+    )
+)
 
 fun main() = application {
     val windowState = rememberWindowState(
@@ -83,11 +130,30 @@ fun ShioriDesktopApp() {
     var darkTheme by remember { mutableStateOf(true) }
     var selectedDestination by remember { mutableStateOf(ShioriNavDestination.HOME) }
     val labels = remember { ShioriShellLabels() }
-    val settings = remember { AppSettings() }
-    val parsedSample = remember { LyricParser.parse(SampleRubyLrc) }
-    val isCjkVertical = remember(parsedSample) { VerticalLyricHelper.isCjkVerticalEligible(parsedSample) }
     val hostSubtitle = remember {
         "${System.getProperty("os.name")} · ${System.getProperty("os.arch")}"
+    }
+
+    val playbackPort = remember {
+        InMemoryPlaybackPort { track ->
+            if (track.id == "preview-1") LyricParser.parse(SampleRubyLrc) else LyricParser.parse("")
+        }.apply {
+            playTrack(PreviewTracks.first(), PreviewTracks)
+            pause()
+        }
+    }
+    val playbackState by playbackPort.state.collectAsState()
+    val positionMs by playbackPort.positionMs.collectAsState()
+
+    val albums = remember { LibraryAggregator.aggregateAlbums(PreviewTracks) }
+    val artists = remember { LibraryAggregator.aggregateArtists(PreviewTracks) }
+    val sortedSongs = remember { LibraryAggregator.sortTracks(PreviewTracks, SongSortOrder.TITLE) }
+
+    LaunchedEffect(playbackState.isPlaying) {
+        while (playbackState.isPlaying) {
+            delay(100L)
+            playbackPort.advanceBy(100L)
+        }
     }
 
     FlamingoTheme(
@@ -119,7 +185,12 @@ fun ShioriDesktopApp() {
                 }
             },
             floatingBottomBar = {
-                DesktopMiniPlayerStub(
+                DesktopMiniPlayerBar(
+                    state = playbackState,
+                    positionMs = positionMs,
+                    onTogglePlayPause = playbackPort::togglePlayPause,
+                    onPrevious = playbackPort::seekToPrevious,
+                    onNext = playbackPort::seekToNext,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 24.dp, vertical = 16.dp)
@@ -134,7 +205,7 @@ fun ShioriDesktopApp() {
                     containerWidth = effectiveWidth,
                     startPadding = 28.dp,
                     endPadding = 28.dp,
-                    minImageSize = 160.dp,
+                    minImageSize = 180.dp,
                     spacing = 14.dp
                 )
             }
@@ -143,7 +214,7 @@ fun ShioriDesktopApp() {
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 28.dp, end = 28.dp, top = 26.dp, bottom = 104.dp),
+                    .padding(start = 28.dp, end = 28.dp, top = 26.dp, bottom = 112.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -154,119 +225,162 @@ fun ShioriDesktopApp() {
                         color = colors.onBackground
                     )
                     Text(
-                        text = "Stage 2 Shared Design System · ${metrics.widthClass} " +
-                            "(${metrics.widthDp.value.toInt()}×${metrics.heightDp.value.toInt()}dp · " +
-                            "${cardLayout.itemCount} adaptive columns)",
+                        text = "Stage 3 Shared Ports Active · ${albums.size} albums · ${artists.size} artists · " +
+                            "${sortedSongs.size} tracks (${cardLayout.itemCount} adaptive cols)",
                         fontSize = 13.sp,
                         color = colors.textSecondary
                     )
                 }
 
-                // Adaptive squircle cards driven by shared calculateAdaptiveImageLayout
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    val sampleCards = listOf(
-                        "FlamingoTheme" to "Shared Light/Dark Tokens",
-                        "FlamingoShape" to "Continuous Squircle Corners",
-                        "ShioriIcons" to "18 Inlined Vector Icons",
-                        "AdaptiveLayout" to "${cardLayout.itemCount}-col · ${cardLayout.itemSize.value.toInt()}dp",
-                        "Shared Lyrics" to "LRC + TTML + Ruby Engine"
-                    ).take(cardLayout.itemCount)
-
-                    sampleCards.forEach { (title, desc) ->
-                        val cardShape = remember { FlamingoRoundedCornerShape(14.dp) }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(cardShape)
-                                .background(colors.cardBackground, cardShape)
-                                .hairlineBorder(
-                                    shape = cardShape,
-                                    color = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
-                                )
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = ShioriIcons.Album,
-                                contentDescription = title,
-                                tint = colors.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = title,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = desc,
-                                fontSize = 12.sp,
-                                color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                // Shared FlamingoGroupedCard + shared-core Lyrics verification
-                FlamingoGroupedCard(
-                    modifier = Modifier.padding(horizontal = 0.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = ShioriIcons.Translate,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Shared Lyrics & Ruby Engine",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onBackground
-                            )
-                        }
-                        Text(
-                            text = "Parsed ${parsedSample.lines.size} lines · hasRuby=${parsedSample.hasRuby} · " +
-                                "hasTranslation=${parsedSample.hasTranslation} · verticalCjkEligible=$isCjkVertical · " +
-                                "defaultFontSize=${settings.lyricFontSizeSp}sp",
-                            fontSize = 12.sp,
-                            color = colors.textSecondary
-                        )
-                    }
-                    FlamingoDivider(startIndent = 18.dp)
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        parsedSample.lines.filter { !it.isInterlude }.forEach { line ->
-                            val rubySummary = line.rubies.joinToString(", ") { span ->
-                                "${line.plainText.substring(span.startIndex, span.endIndex + 1)}[${span.rubyText}]"
+                when (selectedDestination) {
+                    ShioriNavDestination.ALBUMS -> {
+                        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                            albums.forEachIndexed { idx, album ->
+                                if (idx > 0) FlamingoDivider(startIndent = 18.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val albumTracks = LibraryAggregator.tracksForAlbum(PreviewTracks, album.name)
+                                            albumTracks.firstOrNull()?.let { playbackPort.playTrack(it, albumTracks) }
+                                        }
+                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = ShioriIcons.Album,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(album.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground)
+                                        Text("${album.artist} · ${album.trackCount} tracks", fontSize = 12.sp, color = colors.textSecondary)
+                                    }
+                                }
                             }
-                            Text(
-                                text = "${line.plainText}  ($rubySummary)",
-                                fontSize = 14.sp,
-                                color = colors.onBackground
-                            )
-                            line.translation?.let { tr ->
-                                Text(
-                                    text = tr,
-                                    fontSize = 12.sp,
-                                    color = colors.textSecondary
-                                )
+                        }
+                    }
+
+                    ShioriNavDestination.ARTISTS -> {
+                        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                            artists.forEachIndexed { idx, artist ->
+                                if (idx > 0) FlamingoDivider(startIndent = 18.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val artistTracks = LibraryAggregator.tracksForArtist(PreviewTracks, artist.name)
+                                            artistTracks.firstOrNull()?.let { playbackPort.playTrack(it, artistTracks) }
+                                        }
+                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = ShioriIcons.Mic,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(artist.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground)
+                                        Text("${artist.trackCount} tracks", fontSize = 12.sp, color = colors.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        // Interactive track list backed by shared PlaybackPort
+                        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                            sortedSongs.forEachIndexed { idx, track ->
+                                if (idx > 0) FlamingoDivider(startIndent = 18.dp)
+                                val isCurrent = playbackState.currentTrack?.id == track.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { playbackPort.playTrack(track, sortedSongs) }
+                                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = ShioriIcons.MusicNote,
+                                        contentDescription = null,
+                                        tint = if (isCurrent) colors.primary else colors.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isCurrent) colors.primary else colors.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${track.artist} · ${track.album}",
+                                            fontSize = 12.sp,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = formatDurationMs(track.durationMs),
+                                        fontSize = 12.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        // Live synchronized lyrics card driven by SharedPlaybackState.activeLyricIndex
+                        if (!playbackState.lyrics.isEmpty) {
+                            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = ShioriIcons.Translate,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Live Synced Lyrics (${formatDurationMs(positionMs)})",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onBackground
+                                        )
+                                    }
+                                    playbackState.lyrics.lines.forEachIndexed { lineIdx, line ->
+                                        if (line.isInterlude) return@forEachIndexed
+                                        val isActive = lineIdx == playbackState.activeLyricIndex
+                                        Text(
+                                            text = line.plainText,
+                                            fontSize = if (isActive) 16.sp else 14.sp,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isActive) colors.primary else colors.onBackground.copy(alpha = 0.72f)
+                                        )
+                                        line.translation?.let { tr ->
+                                            Text(
+                                                text = tr,
+                                                fontSize = 12.sp,
+                                                color = if (isActive) colors.onBackground else colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -277,60 +391,114 @@ fun ShioriDesktopApp() {
 }
 
 @Composable
-private fun DesktopMiniPlayerStub(modifier: Modifier = Modifier) {
+private fun DesktopMiniPlayerBar(
+    state: SharedPlaybackState,
+    positionMs: Long,
+    onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val colors = FlamingoTheme.colors
     val barShape = remember { FlamingoRoundedCornerShape(16.dp) }
     val artShape = remember { FlamingoRoundedCornerShape(10.dp) }
     val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val progress = if (state.durationMs > 0L) (positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
-    Row(
+    Column(
         modifier = modifier
-            .widthIn(max = 720.dp)
+            .widthIn(max = 760.dp)
             .fillMaxWidth()
-            .height(64.dp)
             .clip(barShape)
             .background(colors.cardBackground, barShape)
             .hairlineBorder(barShape, color = borderColor)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(42.dp)
-                .clip(artShape)
-                .background(colors.primary.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = ShioriIcons.MusicNote,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(20.dp)
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(artShape)
+                    .background(colors.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = ShioriIcons.MusicNote,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.currentTrack?.title ?: "Not Playing",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = state.currentTrack?.let { "${it.artist} · ${formatDurationMs(positionMs)} / ${formatDurationMs(state.durationMs)}" }
+                        ?: "Select a track",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TransportPill(label = "Prev", onClick = onPrevious)
+            TransportPill(
+                label = if (state.isPlaying) "Pause" else "Play",
+                emphasized = true,
+                onClick = onTogglePlayPause
             )
+            TransportPill(label = "Next", onClick = onNext)
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Not Playing",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "Desktop audio engine coming in Stage 4",
-                fontSize = 12.sp,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Icon(
-            imageVector = ShioriIcons.PlaylistPlay,
-            contentDescription = "Queue",
-            tint = colors.textSecondary,
-            modifier = Modifier.size(22.dp)
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp),
+            color = colors.primary,
+            trackColor = Color.Transparent
         )
     }
+}
+
+@Composable
+private fun TransportPill(
+    label: String,
+    emphasized: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = FlamingoTheme.colors
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (emphasized) colors.primary else colors.surfaceElevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (emphasized) Color.White else colors.onBackground
+        )
+    }
+}
+
+private fun formatDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "$min:${sec.toString().padStart(2, '0')}"
 }

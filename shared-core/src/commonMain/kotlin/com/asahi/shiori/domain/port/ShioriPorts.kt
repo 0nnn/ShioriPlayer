@@ -1,0 +1,59 @@
+package com.asahi.shiori.domain.port
+
+import com.asahi.shiori.domain.model.AppSettings
+import com.asahi.shiori.domain.model.Folder
+import com.asahi.shiori.domain.model.MediaAlbum
+import com.asahi.shiori.domain.model.MediaArtist
+import com.asahi.shiori.domain.model.MediaPlaylist
+import com.asahi.shiori.domain.model.MediaTrack
+import com.asahi.shiori.playback.SharedPlaybackState
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Platform-agnostic playback control contract implemented by Android's Media3 PlaybackController
+ * and Desktop's native audio backend.
+ */
+interface PlaybackPort {
+    val state: StateFlow<SharedPlaybackState>
+    val positionMs: StateFlow<Long>
+
+    fun playTrack(track: MediaTrack, queue: List<MediaTrack> = listOf(track))
+    fun playQueueShuffled(queue: List<MediaTrack>)
+    fun skipToQueueIndex(index: Int)
+    fun togglePlayPause()
+    fun play()
+    fun pause()
+    fun seekTo(positionMs: Long)
+    fun seekToNext()
+    fun seekToPrevious()
+    fun toggleShuffle()
+    fun cycleRepeatMode()
+    fun setVolume(volume: Float)
+}
+
+/**
+ * Platform-agnostic music library contract implemented by Android Room/MediaStore repositories
+ * and Desktop local folder scanners.
+ */
+interface LibraryPort {
+    val tracks: StateFlow<List<MediaTrack>>
+    val albums: StateFlow<List<MediaAlbum>>
+    val artists: StateFlow<List<MediaArtist>>
+    val folders: StateFlow<List<Folder>>
+    val playlists: StateFlow<List<MediaPlaylist>>
+    val recentlyPlayed: StateFlow<List<MediaTrack>>
+    val isScanning: StateFlow<Boolean>
+
+    suspend fun refreshLibrary(): Int
+    suspend fun setFolderHidden(path: String, hidden: Boolean)
+    fun searchTracks(query: String): List<MediaTrack>
+}
+
+/**
+ * Platform-agnostic settings contract implemented by Android DataStore and Desktop JSON/Preferences.
+ */
+interface SettingsPort {
+    val settings: StateFlow<AppSettings>
+
+    suspend fun update(transform: (AppSettings) -> AppSettings)
+}

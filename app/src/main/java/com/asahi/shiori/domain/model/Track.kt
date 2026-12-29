@@ -6,12 +6,6 @@ import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 
-object DisplayDefaults {
-    const val UNKNOWN_ARTIST = "Unknown Artist"
-    const val UNKNOWN_TITLE = "Unknown Work"
-    const val UNKNOWN_ALBUM = "Unknown Album"
-}
-
 @Immutable
 data class Track(
     val id: String,
@@ -102,31 +96,8 @@ data class Track(
         const val EXTRA_RG_ALBUM_GAIN = "RgAlbumGainDb"
         const val EXTRA_RG_ALBUM_PEAK = "RgAlbumPeak"
 
-        private val ARTIST_DELIMITERS = listOf("、", "/", "&", ";", "；", ",")
+        fun splitArtists(rawArtist: String?): List<String> = TrackArtists.splitArtists(rawArtist)
 
-        fun splitArtists(rawArtist: String?): List<String> {
-            val trimmed = rawArtist?.trim().orEmpty()
-            if (trimmed.isEmpty()) return listOf(DisplayDefaults.UNKNOWN_ARTIST)
-
-            var bestDelimiter: String? = null
-            var maxCount = 0
-            for (delimiter in ARTIST_DELIMITERS) {
-                val count = trimmed.split(delimiter).size - 1
-                if (count > maxCount) {
-                    maxCount = count
-                    bestDelimiter = delimiter
-                }
-            }
-            val parsed = if (bestDelimiter != null) {
-                trimmed.split(bestDelimiter).map { it.trim() }.filter { it.isNotEmpty() }
-            } else {
-                listOf(trimmed)
-            }
-            return parsed.ifEmpty { listOf(DisplayDefaults.UNKNOWN_ARTIST) }
-        }
-
-        fun formatArtists(artists: List<String>): String {
-            return if (artists.isEmpty()) DisplayDefaults.UNKNOWN_ARTIST else artists.joinToString("、")
-        }
+        fun formatArtists(artists: List<String>): String = TrackArtists.formatArtists(artists)
     }
 }
