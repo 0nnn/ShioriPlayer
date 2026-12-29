@@ -137,7 +137,7 @@ fun FlamingoRecommendCard(
                     artworkUri = track.artworkUri,
                     contentDescription = track.title,
                     shape = RectangleShape,
-                    showBorder = false,
+                    showHairlineBorder = false,
                     placeholderIconSize = 54.dp,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -160,7 +160,7 @@ fun FlamingoRecommendCard(
                     artworkUri = track.artworkUri,
                     contentDescription = null,
                     shape = RectangleShape,
-                    showBorder = false,
+                    showHairlineBorder = false,
                     placeholderIconSize = 24.dp,
                     modifier = Modifier
                         .fillMaxSize()
