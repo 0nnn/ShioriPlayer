@@ -1,9 +1,6 @@
 package com.asahi.shiori.lyrics.ai
 
-import android.content.Context
 import com.asahi.shiori.domain.model.AiTargetLanguage
-import com.asahi.shiori.domain.model.Track
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -13,27 +10,24 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.security.MessageDigest
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
- * Persistent app-private disk cache for auto-translated lyrics.
+ * Persistent disk cache for auto-translated lyrics shared across Android and Desktop.
  *
- * Keyed by `(track.uri, targetLanguage)` with a SHA-256 lyrics fingerprint stored inside each entry,
+ * Keyed by `(trackUri, targetLanguage)` with a SHA-256 lyrics fingerprint stored inside each entry,
  * so edits to embedded or external sidecar lyrics automatically invalidate stale cache entries.
  * Never modifies audio files.
  */
-@Singleton
-class AiTranslationCache @Inject constructor(
-    @param:ApplicationContext private val context: Context
+class AiTranslationCache(
+    private val cacheDirRoot: File
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val cacheDir: File by lazy {
-        File(context.filesDir, "ai_translations").apply { mkdirs() }
+        cacheDirRoot.apply { mkdirs() }
     }
 
-    private fun cacheFile(track: Track, targetLanguage: AiTargetLanguage): File {
-        val key = "${track.uri}|${targetLanguage.name}"
+    private fun cacheFile(trackUri: String, targetLanguage: AiTargetLanguage): File {
+        val key = "$trackUri|${targetLanguage.name}"
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(key.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -46,11 +40,11 @@ class AiTranslationCache @Inject constructor(
      * or `null` on a cache miss / fingerprint mismatch.
      */
     fun get(
-        track: Track,
+        trackUri: String,
         targetLanguage: AiTargetLanguage,
         expectedFingerprint: String
     ): Map<Int, String>? {
-        val file = cacheFile(track, targetLanguage)
+        val file = cacheFile(trackUri, targetLanguage)
         if (!file.exists() || !file.isFile) return null
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
@@ -69,7 +63,7 @@ class AiTranslationCache @Inject constructor(
     }
 
     fun put(
-        track: Track,
+        trackUri: String,
         targetLanguage: AiTargetLanguage,
         fingerprint: String,
         translationsByIndex: Map<Int, String>
@@ -84,7 +78,7 @@ class AiTranslationCache @Inject constructor(
                     }
                 })
             }.toString()
-            cacheFile(track, targetLanguage).writeText(payload, Charsets.UTF_8)
+            cacheFile(trackUri, targetLanguage).writeText(payload, Charsets.UTF_8)
         }
     }
 

@@ -191,7 +191,7 @@ class PlaybackTrackLyricsCoordinator @Inject constructor(
                 ""
             }
             val cachedTranslations = if (settings.aiAutoTranslateEnabled && !baseLyrics.isEmpty) {
-                aiTranslationCache.get(track, settings.aiTargetLanguage, lyricsFingerprint)
+                aiTranslationCache.get(track.uri.toString(), settings.aiTargetLanguage, lyricsFingerprint)
             } else {
                 null
             }
@@ -256,7 +256,13 @@ class PlaybackTrackLyricsCoordinator @Inject constructor(
     ) {
         rubyOverlayJob?.cancel()
         rubyOverlayJob = appScope.launch(ioDispatcher) {
-            val overlaid = rubyDictRepository.resolveOverlay(track, baseLyrics, settings) ?: return@launch
+            val overlaid = rubyDictRepository.resolveOverlay(
+                title = track.title,
+                artist = track.artist,
+                durationMs = track.durationMs,
+                lyrics = baseLyrics,
+                settings = settings
+            ) ?: return@launch
             val cleanedOverlaid = if (settings.lyricCleanRedundantRuby) {
                 RedundantRubyCleaner.clean(overlaid)
             } else {
@@ -329,7 +335,7 @@ class PlaybackTrackLyricsCoordinator @Inject constructor(
                 )
                 if (result is AiParsedTranslateResult.Success) {
                     aiTranslationCache.put(
-                        track = track,
+                        trackUri = track.uri.toString(),
                         targetLanguage = settings.aiTargetLanguage,
                         fingerprint = lyricsFingerprint,
                         translationsByIndex = result.translationsByIndex

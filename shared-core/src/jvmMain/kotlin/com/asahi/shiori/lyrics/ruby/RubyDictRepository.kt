@@ -1,13 +1,11 @@
 package com.asahi.shiori.lyrics.ruby
 
-import android.content.Context
-import com.asahi.shiori.di.IoDispatcher
 import com.asahi.shiori.domain.model.AppSettings
-import com.asahi.shiori.domain.model.Track
+import com.asahi.shiori.domain.model.MediaTrack
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.lyrics.parser.LyricCreditFilter
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,25 +14,22 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
- * On-demand local-cache repository for Ruby dictionaries.
+ * On-demand local-cache repository for Ruby dictionaries shared across Android and Desktop.
  *
  * - Never syncs on app launch; fetches rules strictly on demand when playing a Japanese track
  *   that still has unannotated kanji.
- * - Caches per-song `.txt` rule files and per-song ETags under `filesDir/ruby_dict_cache/songs`
+ * - Caches per-song `.txt` rule files and per-song ETags under `cacheRoot/songs`
  *   so replayed tracks resolve locally and edits to one song never invalidate other songs' caches.
  */
-@Singleton
-class RubyDictRepository @Inject constructor(
-    @param:ApplicationContext private val context: Context,
-    private val client: RubyDictClient,
-    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher
+class RubyDictRepository(
+    private val cacheRootDir: File,
+    private val client: RubyDictClient = RubyDictClient(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val cacheRoot: File by lazy {
-        File(context.filesDir, "ruby_dict_cache").apply { mkdirs() }
+        cacheRootDir.apply { mkdirs() }
     }
     private val songsCacheDir: File by lazy {
         File(cacheRoot, "songs").apply { mkdirs() }
@@ -81,7 +76,21 @@ class RubyDictRepository @Inject constructor(
     }
 
     suspend fun resolveOverlay(
-        track: Track,
+        track: MediaTrack,
+        lyrics: ParsedLyrics,
+        settings: AppSettings
+    ): ParsedLyrics? = resolveOverlay(
+        title = track.title,
+        artist = track.artist,
+        durationMs = track.durationMs,
+        lyrics = lyrics,
+        settings = settings
+    )
+
+    suspend fun resolveOverlay(
+        title: String,
+        artist: String,
+        durationMs: Long,
         lyrics: ParsedLyrics,
         settings: AppSettings
     ): ParsedLyrics? = withContext(ioDispatcher) {
@@ -90,7 +99,7 @@ class RubyDictRepository @Inject constructor(
         if (!RubyDictMatcher.containsJapaneseKana(lyrics)) return@withContext null
         if (!RubyDictMatcher.hasUnannotatedKanji(lyrics)) return@withContext null
 
-        val durationSec = (track.durationMs / 1000L).toInt().takeIf { it > 0 }
+        val durationSec = (durationMs / 1000L).toInt().takeIf { it > 0 }
         val lyricMinHash = LyricsMinHash.compute(
             lyrics.lines
                 .filterNot { it.isInterlude || LyricCreditFilter.isCreditLine(it.plainText) }
@@ -104,8 +113,8 @@ class RubyDictRepository @Inject constructor(
             val apiResp = client.queryBackendApi(
                 apiBaseUrl = apiUrl,
                 request = RubyMatchRequest(
-                    title = track.title,
-                    artist = track.artist,
+                    title = title,
+                    artist = artist,
                     durationSec = durationSec,
                     minhashHex = minhashHex
                 )
@@ -121,8 +130,8 @@ class RubyDictRepository @Inject constructor(
         val repoBase = settings.rubyDictRepoUrl.trim().ifEmpty { DEFAULT_RUBY_DICT_REPO_URL }
         val match = findMatchOnDemand(
             repoBase = repoBase,
-            title = track.title,
-            artist = track.artist,
+            title = title,
+            artist = artist,
             durationSec = durationSec,
             lyricMinHash = lyricMinHash
         ) ?: return@withContext null

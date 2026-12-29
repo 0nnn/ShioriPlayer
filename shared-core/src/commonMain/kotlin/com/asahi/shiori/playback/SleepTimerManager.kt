@@ -1,10 +1,7 @@
 package com.asahi.shiori.playback
 
-import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,8 +11,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import javax.inject.Inject
-import javax.inject.Singleton
 
 object SleepTimerPresets {
     /** Preset durations in minutes (minimum 10 min; no 0m notch). */
@@ -50,22 +45,16 @@ data class SleepTimerState(
 }
 
 /**
- * Process-wide sleep timer controller shared between PlaybackService, NowPlaying UI, and MainActivity.
+ * Process-wide sleep timer controller shared across Android and Desktop.
  *
  * Philosophy: When the countdown expires while a track is playing, the timer transitions into
  * [SleepTimerPhase.WAITING_TRACK_END] so the listener finishes the current song naturally before
  * playback stops and the app exits cleanly.
  */
-@Singleton
-class SleepTimerManager internal constructor(
+class SleepTimerManager(
     private val scope: CoroutineScope,
     private val clockMs: () -> Long
 ) {
-    @Inject
-    constructor() : this(
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-        clockMs = { SystemClock.elapsedRealtime() }
-    )
 
     private val _state = MutableStateFlow(SleepTimerState())
     val state: StateFlow<SleepTimerState> = _state.asStateFlow()

@@ -7,8 +7,6 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import javax.inject.Inject
-import javax.inject.Singleton
 
 sealed interface StaticIndexFetchResult {
     data object NotModified : StaticIndexFetchResult
@@ -28,8 +26,7 @@ sealed interface StaticSongFetchResult {
  * 2. Public GitHub static repository (`{repoBaseUrl}/dist/index.min.json` + per-song `{repoBaseUrl}/{entry.path}`)
  *    with ETag conditional requests so only actually played songs are fetched.
  */
-@Singleton
-class RubyDictClient @Inject constructor() {
+class RubyDictClient {
 
     fun fetchStaticIndex(repoBaseUrl: String, cachedEtag: String?): StaticIndexFetchResult {
         val cleanBase = repoBaseUrl.trim().trimEnd('/')
