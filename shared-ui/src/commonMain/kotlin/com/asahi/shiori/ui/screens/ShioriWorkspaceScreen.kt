@@ -71,7 +71,6 @@ import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import com.asahi.shiori.ui.theme.ShioriMotion
 import com.asahi.shiori.ui.theme.ShioriWindowMetrics
 import kotlinx.coroutines.launch
-import kotlin.random.Random
 
 /**
  * Unified wide-screen workspace host (Desktop / Samsung DeX / Tablets) driving the single-source
@@ -127,8 +126,7 @@ fun ShioriWorkspaceScreen(
     }
 
     val recommendations = remember(tracks, recommendationSeed) {
-        if (tracks.isEmpty()) emptyList()
-        else tracks.shuffled(Random(recommendationSeed * 7919 + tracks.size)).take(10)
+        com.asahi.shiori.ui.home.HomeRecommendations.pick(tracks, seed = recommendationSeed, limit = 10)
     }
 
     val activePlaylist = remember(playlists, selectedPlaylistId) {

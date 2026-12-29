@@ -1,6 +1,7 @@
 package com.asahi.shiori.ui.components
 
 import androidx.compose.ui.unit.dp
+import com.asahi.shiori.ui.home.HomeRecommendations
 import com.asahi.shiori.ui.theme.ShioriMotion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

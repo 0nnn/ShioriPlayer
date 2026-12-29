@@ -52,6 +52,40 @@ import com.asahi.shiori.ui.theme.FlamingoTheme
 import com.asahi.shiori.ui.theme.LocalStablePaneWidthDp
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import com.asahi.shiori.ui.theme.calculateAdaptiveImageLayout
+import kotlin.random.Random
+
+/**
+ * Picks an album-diverse subset of tracks for the Home recommendation carousel.
+ */
+object HomeRecommendations {
+    fun pick(
+        tracks: List<MediaTrack>,
+        seed: Int = 0,
+        limit: Int = 8
+    ): List<MediaTrack> {
+        if (tracks.isEmpty() || limit <= 0) return emptyList()
+        val shuffled = tracks.shuffled(Random(seed * 7919 + tracks.size))
+        val result = ArrayList<MediaTrack>(minOf(limit, shuffled.size))
+        val seenAlbums = HashSet<String>()
+        for (t in shuffled) {
+            if (result.size >= limit) break
+            val key = t.album.trim().lowercase()
+            if (key.isEmpty() || seenAlbums.add(key)) {
+                result.add(t)
+            }
+        }
+        if (result.size < limit) {
+            val pickedUris = result.mapTo(HashSet()) { it.uri }
+            for (t in shuffled) {
+                if (result.size >= limit) break
+                if (t.uri !in pickedUris) {
+                    result.add(t)
+                }
+            }
+        }
+        return result
+    }
+}
 
 /**
  * Single-source Shiori Home screen shared across Android, DeX, and Desktop.

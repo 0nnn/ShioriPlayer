@@ -44,6 +44,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.asahi.shiori.desktop.audio.DesktopAudioEngine
 import com.asahi.shiori.desktop.audio.DesktopPlaybackController
+import com.asahi.shiori.desktop.data.DesktopAppPaths
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
