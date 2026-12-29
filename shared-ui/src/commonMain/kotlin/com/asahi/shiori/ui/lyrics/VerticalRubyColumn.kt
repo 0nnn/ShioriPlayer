@@ -29,13 +29,12 @@ import com.asahi.shiori.lyrics.model.LyricWord
 import com.asahi.shiori.lyrics.model.RubySpan
 import com.asahi.shiori.lyrics.model.VerticalLyricHelper
 import com.asahi.shiori.lyrics.model.VerticalUnit
-import java.text.BreakIterator
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Immutable
-internal data class VerticalCharTimingTable(
+data class VerticalCharTimingTable(
     val charStartMs: FloatArray,
     val charEndMs: FloatArray,
     val wordStartMs: FloatArray,
@@ -679,7 +678,7 @@ private fun assignSimpleSubColumns(
     return result
 }
 
-internal fun buildVerticalCharTimings(
+fun buildVerticalCharTimings(
     line: LyricLine,
     smartWordByWord: Boolean,
     nextLineStartMs: Long
@@ -697,22 +696,13 @@ internal fun buildVerticalCharTimings(
 
     if (line.isWordTimed && line.words.isNotEmpty()) {
         val filled = fillVerticalUncoveredRanges(line.words, line.plainText, line.startMs, nextLineStartMs)
-        val breaker = BreakIterator.getCharacterInstance()
 
         for (w in filled) {
             val s = w.startCharIndex.coerceIn(0, len)
             val e = w.endCharIndex.coerceIn(s, len)
             if (e <= s) continue
             val slice = line.plainText.substring(s, e)
-            breaker.setText(slice)
-            val clusters = ArrayList<IntRange>()
-            var cStart = breaker.first()
-            var cEnd = breaker.next()
-            while (cEnd != BreakIterator.DONE) {
-                clusters.add(cStart until cEnd)
-                cStart = cEnd
-                cEnd = breaker.next()
-            }
+            val clusters = splitGraphemeRanges(slice)
             if (clusters.isEmpty()) continue
 
             val wStart = w.startMs.toFloat()
@@ -757,7 +747,7 @@ internal fun buildVerticalCharTimings(
     return VerticalCharTimingTable(charStarts, charEnds, wordStarts, wordEnds)
 }
 
-internal fun fillVerticalUncoveredRanges(
+fun fillVerticalUncoveredRanges(
     words: List<LyricWord>,
     plainText: String,
     lineStartMs: Long,

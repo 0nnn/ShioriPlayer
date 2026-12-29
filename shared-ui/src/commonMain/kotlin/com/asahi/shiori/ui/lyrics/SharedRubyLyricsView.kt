@@ -1,28 +1,27 @@
 package com.asahi.shiori.ui.lyrics
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,20 +29,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.lyrics.model.LyricLine
+import com.asahi.shiori.domain.model.LyricWeight
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.lyrics.model.RubySpan
 import com.asahi.shiori.lyrics.model.VerticalLyricHelper
-import com.asahi.shiori.lyrics.model.VerticalUnit
+import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
-import com.asahi.shiori.ui.theme.FlamingoTheme
+import com.asahi.shiori.ui.theme.ShioriMotion
+import kotlin.math.abs
 
 data class RubySegment(
     val text: String,
@@ -52,8 +59,6 @@ data class RubySegment(
 
 /**
  * Splits [plainText] into ordered display segments using [rubies].
- * Plain runs outside ruby spans are split into wrap-friendly pieces so Japanese sentences wrap
- * cleanly inside Compose FlowRow without overflowing horizontally.
  */
 fun splitLineIntoRubySegments(
     plainText: String,
@@ -105,27 +110,32 @@ private fun appendWrapFriendlyPlain(plain: String, out: MutableList<RubySegment>
 }
 
 /**
- * Multiplatform synced lyrics view supporting both Horizontal Furigana and
- * Traditional Right-to-Left Vertical CJK (Tategaki) modes.
+ * Multiplatform synced lyrics renderer powered by Shiori's shared [RubyLineLayout]
+ * and [VerticalRubyColumn] engines, supporting both Horizontal Furigana and
+ * Right-to-Left Vertical CJK modes with depth-of-field blur and edge fade masks.
  */
 @Composable
 fun SharedRubyLyricsView(
     lyrics: ParsedLyrics,
     activeLineIndex: Int,
+    positionMs: Long = 0L,
+    durationMs: Long = 0L,
     showRuby: Boolean,
     showTranslation: Boolean,
     verticalCjkMode: Boolean,
+    blurEnabled: Boolean = true,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
-    emptyMessage: String = "No lyrics found for this track"
+    emptyMessage: String? = null
 ) {
-    val colors = FlamingoTheme.colors
+    val strings = LocalShioriStrings.current
     if (lyrics.isEmpty) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
-                text = emptyMessage,
-                color = colors.textSecondary,
-                fontSize = 15.sp,
+                text = emptyMessage ?: strings.noLyrics,
+                color = Color.White.copy(alpha = 0.56f),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center
             )
         }
@@ -137,8 +147,11 @@ fun SharedRubyLyricsView(
         SharedVerticalRubyLyrics(
             lyrics = lyrics,
             activeLineIndex = activeLineIndex,
+            positionMs = positionMs,
+            durationMs = durationMs,
             showRuby = showRuby,
             showTranslation = showTranslation,
+            blurEnabled = blurEnabled,
             onSeekTo = onSeekTo,
             modifier = modifier
         )
@@ -146,27 +159,44 @@ fun SharedRubyLyricsView(
         SharedHorizontalRubyLyrics(
             lyrics = lyrics,
             activeLineIndex = activeLineIndex,
+            positionMs = positionMs,
             showRuby = showRuby,
             showTranslation = showTranslation,
+            blurEnabled = blurEnabled,
             onSeekTo = onSeekTo,
             modifier = modifier
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SharedHorizontalRubyLyrics(
     lyrics: ParsedLyrics,
     activeLineIndex: Int,
+    positionMs: Long,
     showRuby: Boolean,
     showTranslation: Boolean,
+    blurEnabled: Boolean,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = FlamingoTheme.colors
     val listState = rememberLazyListState()
-    val rowShape = remember { FlamingoRoundedCornerShape(14.dp) }
+    val measurer = rememberTextMeasurer(cacheSize = 256)
+    val rowShape = remember { FlamingoRoundedCornerShape(16.dp) }
+
+    val mainStyle = remember {
+        buildLyricMainTextStyle(
+            fontSizeSp = 29f,
+            weight = LyricWeight.EXTRA_BOLD,
+            lineBalance = false
+        )
+    }
+    val rubyStyle = remember(mainStyle) { buildLyricRubyTextStyle(mainStyle) }
+    val rubyProgress by animateFloatAsState(
+        targetValue = if (showRuby) 1f else 0f,
+        animationSpec = ShioriMotion.lyricalTween(380),
+        label = "shared_ruby_bloom"
+    )
 
     LaunchedEffect(activeLineIndex) {
         if (activeLineIndex in lyrics.lines.indices) {
@@ -177,9 +207,24 @@ private fun SharedHorizontalRubyLyrics(
 
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 44.dp, horizontal = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.08f to Color.Black,
+                        0.84f to Color.Black,
+                        0.96f to Color.Transparent,
+                        1f to Color.Transparent
+                    ),
+                    blendMode = BlendMode.DstIn
+                )
+            },
+        contentPadding = PaddingValues(top = 84.dp, bottom = 140.dp, start = 8.dp, end = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         itemsIndexed(
             items = lyrics.lines,
@@ -188,87 +233,97 @@ private fun SharedHorizontalRubyLyrics(
             if (line.isInterlude) {
                 if (idx == activeLineIndex) {
                     Text(
-                        text = "• • •",
-                        fontSize = 20.sp,
+                        text = "•  •  •",
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
-                        color = colors.primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        color = Color.White.copy(alpha = 0.86f),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
                 return@itemsIndexed
             }
 
             val isActive = idx == activeLineIndex
-            val textColor by animateColorAsState(
-                targetValue = if (isActive) colors.onBackground else colors.onBackground.copy(alpha = 0.34f),
-                animationSpec = tween(220),
-                label = "lyric_line_color"
+            val distance = if (activeLineIndex >= 0) abs(idx - activeLineIndex) else 1
+            val hoverSource = remember { MutableInteractionSource() }
+            val hovered by hoverSource.collectIsHoveredAsState()
+
+            val activeProgress by animateFloatAsState(
+                targetValue = if (isActive) 1f else 0f,
+                animationSpec = ShioriMotion.lyricalTween(ShioriMotion.LYRIC_FOCUS_DURATION_MS),
+                label = "lyric_focus_progress"
             )
-            val rubyColor by animateColorAsState(
-                targetValue = if (isActive) colors.primary else colors.textSecondary.copy(alpha = 0.55f),
-                animationSpec = tween(220),
-                label = "lyric_ruby_color"
+            val lineAlpha by animateFloatAsState(
+                targetValue = when {
+                    isActive -> 1f
+                    hovered -> 0.86f
+                    distance == 1 -> 0.48f
+                    else -> 0.28f
+                },
+                animationSpec = ShioriMotion.lyricalTween(ShioriMotion.LYRIC_FOCUS_DURATION_MS),
+                label = "lyric_alpha"
             )
-            val segments = remember(line.plainText, line.rubies, showRuby) {
-                if (showRuby && line.hasRuby) {
-                    splitLineIntoRubySegments(line.plainText, line.rubies)
-                } else {
-                    emptyList()
-                }
-            }
+            val lineScale by animateFloatAsState(
+                targetValue = if (isActive) 1.02f else 0.97f,
+                animationSpec = ShioriMotion.lyricalTween(ShioriMotion.LYRIC_FOCUS_DURATION_MS),
+                label = "lyric_scale"
+            )
+            val blurRadius by animateDpAsState(
+                targetValue = when {
+                    !blurEnabled || isActive || hovered -> 0.dp
+                    distance == 1 -> 1.4.dp
+                    else -> 2.8.dp
+                },
+                animationSpec = ShioriMotion.lyricalTween(ShioriMotion.LYRIC_FOCUS_DURATION_MS),
+                label = "lyric_depth_blur"
+            )
+
+            val nextStartMs = lyrics.lines.getOrNull(idx + 1)?.startMs ?: (line.startMs + 4200L)
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(rowShape)
+                    .background(if (hovered) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+                    .hoverable(hoverSource)
                     .clickable { onSeekTo(line.startMs) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (showRuby && line.hasRuby) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(0.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        segments.forEach { seg ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Bottom
-                            ) {
-                                Text(
-                                    text = seg.rubyText ?: " ",
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (seg.rubyText != null) rubyColor else Color.Transparent
-                                )
-                                Text(
-                                    text = seg.text,
-                                    fontSize = if (isActive) 24.sp else 20.sp,
-                                    lineHeight = if (isActive) 30.sp else 26.sp,
-                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = textColor
-                                )
-                            }
-                        }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .graphicsLayer {
+                        alpha = lineAlpha
+                        scaleX = lineScale
+                        scaleY = lineScale
+                        transformOrigin = TransformOrigin(0f, 0.5f)
                     }
-                } else {
-                    Text(
-                        text = line.plainText,
-                        fontSize = if (isActive) 24.sp else 20.sp,
-                        lineHeight = if (isActive) 32.sp else 28.sp,
-                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        color = textColor
-                    )
-                }
+                    .then(if (blurRadius > 0.1.dp) Modifier.blur(blurRadius) else Modifier),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RubyLineLayout(
+                    line = line,
+                    mainStyle = mainStyle,
+                    rubyStyle = rubyStyle,
+                    measurer = measurer,
+                    rubyProgress = rubyProgress,
+                    lineBalance = false,
+                    isCurrent = isActive,
+                    isWordSweepActive = isActive && line.isWordTimed,
+                    smartWordByWord = false,
+                    nextLineStartMs = nextStartMs,
+                    activeProgressProvider = { activeProgress },
+                    timeMsProvider = { positionMs },
+                    focusedColor = Color.White,
+                    unfocusedColor = Color.White.copy(alpha = 0.72f),
+                    rubyFocusedColor = Color.White.copy(alpha = 0.92f),
+                    rubyUnfocusedColor = Color.White.copy(alpha = 0.62f),
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 if (showTranslation && line.hasTranslation) {
                     Text(
                         text = line.translation.orEmpty(),
-                        fontSize = if (isActive) 15.sp else 13.sp,
-                        lineHeight = 20.sp,
+                        fontSize = 16.5.sp,
+                        lineHeight = 22.sp,
                         fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                        color = if (isActive) colors.onBackground.copy(alpha = 0.80f) else colors.textSecondary.copy(alpha = 0.55f)
+                        color = Color.White.copy(alpha = if (isActive) 0.78f else 0.58f)
                     )
                 }
             }
@@ -280,30 +335,76 @@ private fun SharedHorizontalRubyLyrics(
 private fun SharedVerticalRubyLyrics(
     lyrics: ParsedLyrics,
     activeLineIndex: Int,
+    positionMs: Long,
+    durationMs: Long,
     showRuby: Boolean,
     showTranslation: Boolean,
+    blurEnabled: Boolean,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = FlamingoTheme.colors
     val rowState = rememberLazyListState()
+    val measurer = rememberTextMeasurer(cacheSize = 256)
     val colShape = remember { FlamingoRoundedCornerShape(14.dp) }
+
+    val mainStyle = remember {
+        buildLyricMainTextStyle(
+            fontSizeSp = 26f,
+            weight = LyricWeight.EXTRA_BOLD,
+            lineBalance = false
+        )
+    }
+    val rubyStyle = remember(mainStyle) { buildLyricRubyTextStyle(mainStyle) }
+    val transStyle = remember {
+        buildLyricMainTextStyle(
+            fontSizeSp = 15f,
+            weight = LyricWeight.MEDIUM,
+            lineBalance = false
+        )
+    }
+    val rubyProgress by animateFloatAsState(
+        targetValue = if (showRuby) 1f else 0f,
+        animationSpec = ShioriMotion.lyricalTween(380),
+        label = "v_ruby_bloom"
+    )
+    val transProgress by animateFloatAsState(
+        targetValue = if (showTranslation) 1f else 0f,
+        animationSpec = ShioriMotion.lyricalTween(380),
+        label = "v_trans_fade"
+    )
 
     LaunchedEffect(activeLineIndex) {
         if (activeLineIndex in lyrics.lines.indices) {
-            rowState.animateScrollToItem(activeLineIndex)
+            val target = (activeLineIndex - 1).coerceAtLeast(0)
+            rowState.animateScrollToItem(target)
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val columnMaxHeight = (maxHeight - 48.dp).coerceAtLeast(220.dp)
+
         LazyRow(
             state = rowState,
             reverseLayout = true,
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp)
+                .fillMaxSize()
+                .padding(end = 14.dp)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.12f to Color.Black,
+                            0.90f to Color.Black,
+                            1f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                },
+            contentPadding = PaddingValues(horizontal = 36.dp, vertical = 22.dp),
+            horizontalArrangement = Arrangement.spacedBy(26.dp),
+            verticalAlignment = Alignment.Top
         ) {
             itemsIndexed(
                 items = lyrics.lines,
@@ -311,129 +412,91 @@ private fun SharedVerticalRubyLyrics(
             ) { idx, line ->
                 if (line.isInterlude) return@itemsIndexed
                 val isActive = idx == activeLineIndex
-                VerticalLyricColumn(
-                    line = line,
-                    isActive = isActive,
-                    showRuby = showRuby,
-                    shape = colShape,
-                    onClick = { onSeekTo(line.startMs) }
-                )
-            }
-        }
+                val distance = if (activeLineIndex >= 0) abs(idx - activeLineIndex) else 1
+                val hoverSource = remember { MutableInteractionSource() }
+                val hovered by hoverSource.collectIsHoveredAsState()
 
-        if (showTranslation && activeLineIndex in lyrics.lines.indices) {
-            val activeTranslation = lyrics.lines[activeLineIndex].translation
-            if (!activeTranslation.isNullOrBlank()) {
+                val activeProgress by animateFloatAsState(
+                    targetValue = if (isActive) 1f else 0f,
+                    animationSpec = ShioriMotion.lyricalTween(ShioriMotion.LYRIC_FOCUS_DURATION_MS),
+                    label = "v_lyric_focus"
+                )
+                val colAlpha by animateFloatAsState(
+                    targetValue = when {
+                        isActive -> 1f
+                        hovered -> 0.88f
+                        distance == 1 -> 0.46f
+                        else -> 0.25f
+                    },
+                    animationSpec = ShioriMotion.lyricalTween(ShioriMotion.LYRIC_FOCUS_DURATION_MS),
+                    label = "v_lyric_alpha"
+                )
+                val blurRadius by animateDpAsState(
+                    targetValue = when {
+                        !blurEnabled || isActive || hovered -> 0.dp
+                        distance == 1 -> 1.5.dp
+                        else -> 3.0.dp
+                    },
+                    animationSpec = ShioriMotion.lyricalTween(ShioriMotion.LYRIC_FOCUS_DURATION_MS),
+                    label = "v_lyric_blur"
+                )
+                val nextStartMs = lyrics.lines.getOrNull(idx + 1)?.startMs ?: (line.startMs + 4200L)
+
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
+                        .clip(colShape)
+                        .background(if (hovered) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+                        .hoverable(hoverSource)
+                        .clickable { onSeekTo(line.startMs) }
+                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                        .graphicsLayer { alpha = colAlpha }
+                        .then(if (blurRadius > 0.1.dp) Modifier.blur(blurRadius) else Modifier)
                 ) {
-                    Text(
-                        text = activeTranslation,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onBackground.copy(alpha = 0.84f),
-                        textAlign = TextAlign.Center
+                    VerticalRubyColumn(
+                        line = line,
+                        mainStyle = mainStyle,
+                        rubyStyle = rubyStyle,
+                        translationStyle = transStyle,
+                        measurer = measurer,
+                        rubyProgress = rubyProgress,
+                        translationProgress = transProgress,
+                        maxColumnHeight = columnMaxHeight,
+                        isCurrent = isActive,
+                        isWordSweepActive = isActive && line.isWordTimed,
+                        smartWordByWord = false,
+                        nextLineStartMs = nextStartMs,
+                        activeProgressProvider = { activeProgress },
+                        timeMsProvider = { positionMs },
+                        focusedColor = Color.White,
+                        unfocusedColor = Color.White.copy(alpha = 0.72f),
+                        rubyFocusedColor = Color.White.copy(alpha = 0.90f),
+                        rubyUnfocusedColor = Color.White.copy(alpha = 0.62f),
+                        translationFocusedColor = Color.White.copy(alpha = 0.78f),
+                        translationUnfocusedColor = Color.White.copy(alpha = 0.56f)
                     )
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun VerticalLyricColumn(
-    line: LyricLine,
-    isActive: Boolean,
-    showRuby: Boolean,
-    shape: FlamingoRoundedCornerShape,
-    onClick: () -> Unit
-) {
-    val colors = FlamingoTheme.colors
-    val units = remember(line.plainText, line.rubies) {
-        VerticalLyricHelper.tokenizeForVertical(line.plainText, line.rubies)
-    }
-    val rubyByStart = remember(line.rubies) {
-        line.rubies.associateBy { it.startIndex }
-    }
-    val glyphColor by animateColorAsState(
-        targetValue = if (isActive) colors.onBackground else colors.onBackground.copy(alpha = 0.34f),
-        animationSpec = tween(220),
-        label = "v_lyric_color"
-    )
-    val rubyColor = if (isActive) colors.primary else colors.textSecondary.copy(alpha = 0.55f)
-
-    Row(
-        modifier = Modifier
-            .fillMaxHeight()
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            units.forEach { unit ->
-                val matchingRuby = if (showRuby) rubyByStart[unit.startCharIndex] else null
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    when (unit) {
-                        is VerticalUnit.UprightChar -> Text(
-                            text = unit.ch.toString(),
-                            fontSize = if (isActive) 22.sp else 19.sp,
-                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                            color = glyphColor
-                        )
-                        is VerticalUnit.RotatedChar -> Text(
-                            text = unit.ch.toString(),
-                            fontSize = if (isActive) 20.sp else 18.sp,
-                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                            color = glyphColor,
-                            modifier = Modifier.rotate(90f)
-                        )
-                        is VerticalUnit.LatinRun -> if (unit.isTateChuYoko) {
-                            Text(
-                                text = unit.text,
-                                fontSize = if (isActive) 16.sp else 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = glyphColor
-                            )
-                        } else {
-                            unit.text.forEach { ch ->
-                                Text(
-                                    text = ch.toString(),
-                                    fontSize = 14.sp,
-                                    color = glyphColor,
-                                    modifier = Modifier.rotate(90f)
-                                )
-                            }
-                        }
-                        is VerticalUnit.SpaceUnit -> Spacer(modifier = Modifier.height(10.dp))
-                    }
-
-                    if (matchingRuby != null) {
-                        Column(
-                            modifier = Modifier.width(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            matchingRuby.rubyText.forEach { rCh ->
-                                Text(
-                                    text = rCh.toString(),
-                                    fontSize = 9.sp,
-                                    lineHeight = 10.sp,
-                                    color = rubyColor
-                                )
-                            }
-                        }
-                    }
-                }
+        // Sleek right-edge vertical progress accent (matching Android vertical lyrics)
+        if (durationMs > 0L) {
+            val fraction = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 2.dp, top = 24.dp, bottom = 24.dp)
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.18f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(fraction.coerceAtLeast(0.02f))
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.85f))
+                )
             }
         }
     }

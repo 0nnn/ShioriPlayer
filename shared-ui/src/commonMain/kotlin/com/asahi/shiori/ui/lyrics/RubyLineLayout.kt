@@ -30,7 +30,6 @@ import com.asahi.shiori.lyrics.model.LyricLine
 import com.asahi.shiori.lyrics.model.LyricWord
 import com.asahi.shiori.lyrics.parser.JapaneseLineBreakHelper
 import com.asahi.shiori.lyrics.parser.PreparedBreakText
-import java.text.BreakIterator
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -601,21 +600,12 @@ private fun buildDrawGlyphs(
     val glyphs = ArrayList<DrawGlyph>(totalChars)
     val style = measureResult.layoutInput.style
     val constraints = measureResult.layoutInput.constraints
-    val breaker = BreakIterator.getCharacterInstance()
 
     for (word in words) {
         val text = word.text
         if (text.isEmpty()) continue
 
-        breaker.setText(text)
-        val clusters = ArrayList<IntRange>()
-        var start = breaker.first()
-        var end = breaker.next()
-        while (end != BreakIterator.DONE) {
-            clusters.add(start until end)
-            start = end
-            end = breaker.next()
-        }
+        val clusters = splitGraphemeRanges(text)
         if (clusters.isEmpty()) continue
 
         val wStart = word.startMs.toFloat()
