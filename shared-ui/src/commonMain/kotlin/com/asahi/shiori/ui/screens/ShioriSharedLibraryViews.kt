@@ -466,38 +466,39 @@ fun SharedSongsView(
             .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            singleLine = true,
-            placeholder = { Text(strings.searchSongsHint) },
-            leadingIcon = {
-                Icon(
-                    imageVector = ShioriIcons.Search,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-            },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-                {
-                    IconButton(onClick = { onSearchQueryChange("") }) {
-                        Icon(
-                            imageVector = ShioriIcons.Close,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            } else null,
+        com.asahi.shiori.ui.components.FlamingoSearchBar(
+            query = searchQuery,
+            onQueryChange = onSearchQueryChange,
+            placeholder = strings.searchSongsHint,
             modifier = Modifier.fillMaxWidth()
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (showSortBar) {
+        if (tracks.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                com.asahi.shiori.ui.components.FlamingoHeroActionButton(
+                    label = strings.actionPlay,
+                    icon = ShioriIcons.Play,
+                    onClick = { onPlayTrack(tracks.first(), tracks) },
+                    modifier = Modifier.weight(1f)
+                )
+                com.asahi.shiori.ui.components.FlamingoHeroActionButton(
+                    label = strings.actionShuffle,
+                    icon = ShioriIcons.Shuffle,
+                    onClick = { onShuffleAll(tracks) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        if (showSortBar) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 SongSortOrder.entries.forEach { order ->
                     val selected = order == sortOrder
                     val label = when (order) {
@@ -512,15 +513,6 @@ fun SharedSongsView(
                         onClick = { onSelectSort(order) }
                     )
                 }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            if (tracks.isNotEmpty()) {
-                SharedPillButton(
-                    label = strings.actionPlay,
-                    emphasized = true,
-                    onClick = { onPlayTrack(tracks.first(), tracks) }
-                )
-                SharedPillButton(label = strings.actionShuffle, onClick = { onShuffleAll(tracks) })
             }
         }
 

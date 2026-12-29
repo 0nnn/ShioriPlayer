@@ -1,5 +1,8 @@
 package com.asahi.shiori.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,8 +25,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -44,14 +46,19 @@ import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.lyrics.model.VerticalLyricHelper
 import com.asahi.shiori.playback.RepeatMode
 import com.asahi.shiori.playback.SharedPlaybackState
+import com.asahi.shiori.ui.components.FlamingoPillScrubber
+import com.asahi.shiori.ui.components.FlamingoSilkScrubber
+import com.asahi.shiori.ui.components.ScrubberMath
 import com.asahi.shiori.ui.components.ShioriCoverArt
 import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.components.ShioriQualityBadge
 import com.asahi.shiori.ui.components.hairlineBorder
 import com.asahi.shiori.ui.lyrics.SharedRubyLyricsView
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
+import com.asahi.shiori.ui.theme.ShioriMotion
 
 private enum class NowPlayingRightTab {
     LYRICS,
@@ -59,8 +66,8 @@ private enum class NowPlayingRightTab {
 }
 
 /**
- * Shared floating bottom Now Playing bar for Samsung DeX, Android Tablets, and Desktop.
- * Previews seek position locally while dragging and commits [onSeekTo] only on release.
+ * Shared centered floating MiniPlayer capsule for Samsung DeX, Android Tablets, and Desktop,
+ * matching Android's floating MiniPlayerBar with an integrated bottom-edge silk scrubber.
  */
 @Composable
 fun ShioriFloatingPlayerBar(
@@ -79,46 +86,87 @@ fun ShioriFloatingPlayerBar(
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
-    val barShape = remember { FlamingoRoundedCornerShape(16.dp) }
-    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val barShape = remember { FlamingoRoundedCornerShape(18.dp) }
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
+    val capsuleBg = colors.cardBackground.copy(alpha = if (colors.isDark) 0.90f else 0.94f)
 
     val safeDuration = state.durationMs.coerceAtLeast(1L)
     val externalFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     var isSeeking by remember(state.currentTrack?.uri) { mutableStateOf(false) }
     var seekFraction by remember(state.currentTrack?.uri) { mutableFloatStateOf(externalFraction) }
     val displayFraction = if (isSeeking) seekFraction else externalFraction
-    val displayPosMs = if (isSeeking) (seekFraction * safeDuration).toLong() else positionMs
-
-    val qualityBadge = remember(state.audioQuality, strings) {
-        when {
-            state.audioQuality.isHiRes -> strings.qualityHiRes
-            state.audioQuality.isLossless -> strings.qualityLossless
-            state.audioQuality.bitrateKbps > 0 -> "${state.audioQuality.bitrateKbps}k"
-            else -> null
-        }
-    }
+    val displayPosMs = if (isSeeking) ScrubberMath.positionMsForFraction(seekFraction, safeDuration) else positionMs
+    var showVolumePopover by remember { mutableStateOf(false) }
 
     Column(
-        modifier = modifier
-            .widthIn(max = 820.dp)
-            .fillMaxWidth()
-            .clip(barShape)
-            .background(colors.cardBackground, barShape)
-            .hairlineBorder(barShape, color = borderColor)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        modifier = modifier.widthIn(max = 620.dp).fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        AnimatedVisibility(
+            visible = showVolumeSlider && showVolumePopover,
+            enter = fadeIn(ShioriMotion.lyricalTween(180)),
+            exit = fadeOut(ShioriMotion.lyricalTween(160))
+        ) {
+            val volShape = remember { FlamingoRoundedCornerShape(14.dp) }
+            Row(
+                modifier = Modifier
+                    .width(220.dp)
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = volShape,
+                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.14f)
+                    )
+                    .clip(volShape)
+                    .background(capsuleBg, volShape)
+                    .hairlineBorder(volShape, color = borderColor)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (state.volume <= 0.01f) ShioriIcons.VolumeOff else ShioriIcons.VolumeUp,
+                    contentDescription = strings.volume,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                FlamingoPillScrubber(
+                    fraction = state.volume,
+                    enabled = true,
+                    onPreviewFraction = onVolumeChange,
+                    onSeekCommit = onVolumeChange,
+                    restingHeight = 5.dp,
+                    activeHeight = 8.dp,
+                    touchHeight = 20.dp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${(state.volume * 100).toInt()}%",
+                    fontSize = 11.5.sp,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+                .shadow(
+                    elevation = 16.dp,
+                    shape = barShape,
+                    ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.55f else 0.14f)
+                )
+                .clip(barShape)
+                .background(capsuleBg, barShape)
+                .hairlineBorder(barShape, color = borderColor)
+                .clickable(enabled = state.currentTrack != null, onClick = onExpandNowPlaying)
         ) {
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .clip(FlamingoRoundedCornerShape(10.dp))
-                    .clickable(enabled = state.currentTrack != null, onClick = onExpandNowPlaying)
-                    .padding(vertical = 2.dp),
+                    .fillMaxSize()
+                    .padding(start = 11.dp, end = 12.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -129,6 +177,7 @@ fun ShioriFloatingPlayerBar(
                     placeholderIconSize = 20.dp,
                     modifier = Modifier.size(44.dp)
                 )
+
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -136,129 +185,92 @@ fun ShioriFloatingPlayerBar(
                     ) {
                         Text(
                             text = state.currentTrack?.title ?: strings.notPlaying,
-                            fontSize = 14.5.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.15).sp,
                             color = colors.onBackground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (qualityBadge != null) {
-                            Text(
-                                text = qualityBadge,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primary
-                            )
+                        if (state.currentTrack != null) {
+                            ShioriQualityBadge(quality = state.audioQuality)
                         }
                     }
                     Text(
                         text = state.currentTrack?.let {
-                            "${it.artist} · ${formatSharedDurationMs(displayPosMs)} / ${formatSharedDurationMs(state.durationMs)}"
+                            if (isSeeking) {
+                                "${it.artist} · ${formatSharedDurationMs(displayPosMs)} / ${formatSharedDurationMs(state.durationMs)}"
+                            } else {
+                                it.artist
+                            }
                         } ?: strings.selectSongPrompt,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    IconButton(onClick = onPrevious, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = ShioriIcons.SkipPrevious,
+                            contentDescription = null,
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            imageVector = if (state.isPlaying) ShioriIcons.Pause else ShioriIcons.Play,
+                            contentDescription = null,
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    IconButton(onClick = onNext, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = ShioriIcons.SkipNext,
+                            contentDescription = null,
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    if (showVolumeSlider) {
+                        IconButton(
+                            onClick = { showVolumePopover = !showVolumePopover },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.volume <= 0.01f) ShioriIcons.VolumeOff else ShioriIcons.VolumeUp,
+                                contentDescription = strings.volume,
+                                tint = if (showVolumePopover) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
 
-            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = ShioriIcons.Shuffle,
-                    contentDescription = if (state.shuffleEnabled) strings.shuffleOn else strings.shuffleOff,
-                    tint = if (state.shuffleEnabled) colors.primary else colors.textSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(onClick = onPrevious, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = ShioriIcons.SkipPrevious,
-                    contentDescription = null,
-                    tint = colors.onBackground,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.primary)
-                    .clickable(onClick = onTogglePlayPause),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (state.isPlaying) ShioriIcons.Pause else ShioriIcons.Play,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = ShioriIcons.SkipNext,
-                    contentDescription = null,
-                    tint = colors.onBackground,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = if (state.repeatMode == RepeatMode.ONE) ShioriIcons.RepeatOne else ShioriIcons.Repeat,
-                    contentDescription = when (state.repeatMode) {
-                        RepeatMode.OFF -> strings.repeatOff
-                        RepeatMode.ALL -> strings.repeatAll
-                        RepeatMode.ONE -> strings.repeatOne
+            if (state.currentTrack != null && state.durationMs > 0L) {
+                FlamingoSilkScrubber(
+                    fraction = displayFraction,
+                    enabled = true,
+                    onDragStateChange = { dragging -> isSeeking = dragging },
+                    onPreviewFraction = { frac -> seekFraction = frac },
+                    onSeekCommit = { frac ->
+                        onSeekTo(ScrubberMath.positionMsForFraction(frac, safeDuration))
                     },
-                    tint = if (state.repeatMode != RepeatMode.OFF) colors.primary else colors.textSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            if (showVolumeSlider) {
-                Icon(
-                    imageVector = if (state.volume <= 0.01f) ShioriIcons.VolumeOff else ShioriIcons.VolumeUp,
-                    contentDescription = strings.volume,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Slider(
-                    value = state.volume,
-                    onValueChange = onVolumeChange,
-                    modifier = Modifier.width(82.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.primary,
-                        activeTrackColor = colors.primary,
-                        inactiveTrackColor = colors.controlTrackInactive
-                    )
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp)
                 )
             }
         }
-
-        Slider(
-            value = displayFraction,
-            onValueChange = { frac ->
-                isSeeking = true
-                seekFraction = frac.coerceIn(0f, 1f)
-            },
-            onValueChangeFinished = {
-                if (isSeeking) {
-                    val targetMs = (seekFraction * safeDuration).toLong()
-                    isSeeking = false
-                    onSeekTo(targetMs)
-                }
-            },
-            enabled = state.currentTrack != null && state.durationMs > 0L,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(16.dp),
-            colors = SliderDefaults.colors(
-                thumbColor = colors.primary,
-                activeTrackColor = colors.primary,
-                inactiveTrackColor = colors.controlTrackInactive
-            )
-        )
     }
 }
 
@@ -558,32 +570,23 @@ private fun NowPlayingLeftControlPane(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Slider(
-                value = displayFraction,
-                onValueChange = { frac ->
-                    isSeeking = true
-                    seekFraction = frac.coerceIn(0f, 1f)
-                },
-                onValueChangeFinished = {
-                    if (isSeeking) {
-                        val targetMs = (seekFraction * safeDuration).toLong()
-                        isSeeking = false
-                        onSeekTo(targetMs)
-                    }
-                },
+            FlamingoPillScrubber(
+                fraction = displayFraction,
                 enabled = state.currentTrack != null && state.durationMs > 0L,
-                modifier = Modifier.fillMaxWidth(),
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.primary,
-                    activeTrackColor = colors.primary,
-                    inactiveTrackColor = colors.controlTrackInactive
-                )
+                onDragStateChange = { dragging -> isSeeking = dragging },
+                onPreviewFraction = { frac -> seekFraction = frac },
+                onSeekCommit = { frac ->
+                    onSeekTo(ScrubberMath.positionMsForFraction(frac, safeDuration))
+                },
+                modifier = Modifier.fillMaxWidth()
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(formatSharedDurationMs(displayPosMs), fontSize = 11.5.sp, color = colors.textSecondary)
+                ShioriQualityBadge(quality = state.audioQuality)
                 Text(formatSharedDurationMs(state.durationMs), fontSize = 11.5.sp, color = colors.textSecondary)
             }
 
@@ -660,15 +663,15 @@ private fun NowPlayingLeftControlPane(
                         tint = colors.textSecondary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Slider(
-                        value = state.volume,
-                        onValueChange = onVolumeChange,
-                        modifier = Modifier.weight(1f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.primary,
-                            activeTrackColor = colors.primary,
-                            inactiveTrackColor = colors.controlTrackInactive
-                        )
+                    FlamingoPillScrubber(
+                        fraction = state.volume,
+                        enabled = true,
+                        onPreviewFraction = onVolumeChange,
+                        onSeekCommit = onVolumeChange,
+                        restingHeight = 5.dp,
+                        activeHeight = 8.dp,
+                        touchHeight = 22.dp,
+                        modifier = Modifier.weight(1f)
                     )
                     Text("${(state.volume * 100).toInt()}%", fontSize = 12.sp, color = colors.textSecondary)
                 }

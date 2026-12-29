@@ -15,9 +15,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,7 +58,7 @@ fun FlamingoSearchBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = Icons.Rounded.Search,
+            imageVector = ShioriIcons.Search,
             contentDescription = null,
             tint = colors.textSecondary,
             modifier = Modifier.size(19.dp)
@@ -71,7 +68,7 @@ fun FlamingoSearchBar(
             if (query.isEmpty()) {
                 Text(
                     text = placeholder,
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     color = colors.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -83,7 +80,7 @@ fun FlamingoSearchBar(
                 onValueChange = onQueryChange,
                 singleLine = true,
                 textStyle = TextStyle(
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     color = colors.onBackground
                 ),
                 cursorBrush = SolidColor(colors.primary),
@@ -113,7 +110,7 @@ fun FlamingoSearchBar(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = ShioriIcons.Close,
                     contentDescription = "Clear",
                     tint = colors.textSecondary,
                     modifier = Modifier.size(18.dp)

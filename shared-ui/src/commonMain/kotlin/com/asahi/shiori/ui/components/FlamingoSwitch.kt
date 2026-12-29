@@ -27,7 +27,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.asahi.shiori.ui.theme.FlamingoTheme
@@ -41,8 +40,7 @@ fun FlamingoSwitch(
     applyDisabledAlpha: Boolean = true
 ) {
     val colors = FlamingoTheme.colors
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val hapticClick = rememberPlatformHapticClick()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     var isDragging by remember { mutableStateOf(false) }
@@ -52,17 +50,17 @@ fun FlamingoSwitch(
 
     val trackColor by animateColorAsState(
         targetValue = if (checked) colors.switchTrackOn else colors.switchTrackOff,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = 220),
         label = "flamingo_switch_track"
     )
     val thumbWidth by animateDpAsState(
         targetValue = if (isPressed || isDragging) 28.dp else 24.dp,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 460f),
         label = "flamingo_switch_thumb_w"
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) (48.dp - thumbWidth - 2.dp) else 2.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
         label = "flamingo_switch_thumb_x"
     )
 
@@ -87,11 +85,11 @@ fun FlamingoSwitch(
                                 val threshold = 18f
                                 if (!curChecked && dragAccumX > threshold) {
                                     dragAccumX = 0f
-                                    FlamingoHaptics.click(view, hapticEnabled)
+                                    hapticClick()
                                     curOnChange?.invoke(true)
                                 } else if (curChecked && dragAccumX < -threshold) {
                                     dragAccumX = 0f
-                                    FlamingoHaptics.click(view, hapticEnabled)
+                                    hapticClick()
                                     curOnChange?.invoke(false)
                                 }
                             }
@@ -110,7 +108,7 @@ fun FlamingoSwitch(
                         interactionSource = interactionSource,
                         indication = null,
                         onValueChange = { next ->
-                            FlamingoHaptics.click(view, hapticEnabled)
+                            hapticClick()
                             onCheckedChange(next)
                         }
                     )

@@ -58,11 +58,13 @@ compose.desktop {
             windows {
                 menuGroup = "Shiori"
                 upgradeUuid = "8d36f1a0-5b4d-4d2e-9a4a-6e5f4b7c2103"
+                iconFile.set(project.file("src/desktopMain/resources/icons/shiori_icon.ico"))
             }
 
             linux {
                 packageName = "shiori-player"
                 debMaintainer = "0nnn"
+                iconFile.set(project.file("src/desktopMain/resources/icons/shiori_icon.png"))
             }
         }
     }

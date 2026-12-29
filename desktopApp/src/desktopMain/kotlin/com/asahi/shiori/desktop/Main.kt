@@ -18,8 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -32,6 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
@@ -51,6 +52,7 @@ import com.asahi.shiori.domain.model.ReplayGainMode
 import com.asahi.shiori.domain.model.ThemeMode
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
+import com.asahi.shiori.ui.components.FlamingoSwitch
 import com.asahi.shiori.ui.components.ShioriIcons
 import com.asahi.shiori.ui.screens.ShioriWorkspaceScreen
 import com.asahi.shiori.ui.strings.LocalShioriStrings
@@ -61,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.jetbrains.skia.Image as SkiaImage
 import java.awt.Dimension
 import java.io.File
 import javax.swing.JFileChooser
@@ -75,6 +78,7 @@ fun main() = application {
     val playbackController = remember {
         DesktopPlaybackController(audioEngine, scanner, libraryRepo, settingsStore, appScope)
     }
+    val windowIcon = remember { loadDesktopWindowIcon() }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -95,7 +99,8 @@ fun main() = application {
             exitApplication()
         },
         state = windowState,
-        title = "Shiori"
+        title = "Shiori",
+        icon = windowIcon
     ) {
         window.minimumSize = Dimension(680, 540)
         ShioriDesktopApp(
@@ -417,19 +422,21 @@ private fun SettingsToggleRow(
             color = colors.onBackground,
             modifier = Modifier.weight(1f)
         )
-        Switch(
+        FlamingoSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = colors.switchTrackOn,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = colors.switchTrackOff,
-                uncheckedBorderColor = Color.Transparent
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }
+
+private fun loadDesktopWindowIcon(): Painter? = runCatching {
+    val stream = Thread.currentThread().contextClassLoader?.getResourceAsStream("icons/shiori_icon.png")
+        ?: return null
+    stream.use { input ->
+        val bytes = input.readBytes()
+        BitmapPainter(SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap())
+    }
+}.getOrNull()
 
 @Composable
 private fun DesktopEmptyLibraryCard(onAddFolder: () -> Unit) {

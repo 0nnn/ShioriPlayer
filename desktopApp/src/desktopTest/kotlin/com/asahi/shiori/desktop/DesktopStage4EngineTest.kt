@@ -150,6 +150,15 @@ class DesktopStage4EngineTest {
         assertEquals(listOf("1", "2"), port.state.value.queue.map { it.id })
     }
 
+    @Test
+    fun bundledDesktopIconResourcesExist() {
+        val loader = Thread.currentThread().contextClassLoader
+        val png = loader.getResourceAsStream("icons/shiori_icon.png")?.use { it.readBytes() }
+        val ico = loader.getResourceAsStream("icons/shiori_icon.ico")?.use { it.readBytes() }
+        assertTrue("shiori_icon.png should be bundled", png != null && png.size > 1024)
+        assertTrue("shiori_icon.ico should be bundled", ico != null && ico.size > 1024)
+    }
+
     private fun writeSilentWav(file: File, durationSec: Int) {
         val sampleRate = 44_100f
         val channels = 2
