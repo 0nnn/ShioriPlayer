@@ -1,13 +1,7 @@
 package com.asahi.shiori.ui.shell
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -47,9 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -64,7 +56,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.asahi.shiori.ui.components.ShioriIcons
-import com.asahi.shiori.ui.components.hairlineBorder
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.strings.ShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
@@ -104,8 +95,8 @@ data class ShioriShellLabels(
     val recentlyPlayed: String,
     val settings: String,
     val filterHint: String,
-    val collapseSidebar: String,
-    val expandSidebar: String
+    val collapseSidebar: String = "",
+    val expandSidebar: String = ""
 ) {
     fun titleFor(destination: ShioriNavDestination): String = when (destination) {
         ShioriNavDestination.HOME -> home
@@ -141,8 +132,8 @@ private val CompactRailWidthDp = 72.dp
 
 /**
  * Unified adaptive shell shared by Desktop (Windows / Linux) and large-screen Android (DeX / Tablet).
- * Features the Shiori「栞」liquid bookmark indicator, collapsible sidebar, and floating collapsed
- * glass navigation capsule matching Android's [ShioriTabletCollapsedTopBar].
+ * Features the Shiori「栞」liquid bookmark indicator, clean non-collapsible sidebar (automatically
+ * adapting to compact rail on narrow windows), and a full-window centered floating bottom bar slot.
  */
 @Composable
 fun ShioriAdaptiveShell(
@@ -158,7 +149,6 @@ fun ShioriAdaptiveShell(
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
     val effectiveLabels = labels ?: remember(strings) { ShioriShellLabels.from(strings) }
-    var sidebarExpanded by rememberSaveable { mutableStateOf(true) }
     val paneBackground = if (useGroupedBackground) colors.groupedBackground else colors.background
 
     Surface(
@@ -174,20 +164,14 @@ fun ShioriAdaptiveShell(
             val fullSidebarWidth = remember(windowMetrics.widthDp, windowMetrics.heightDp) {
                 computeAdaptiveSidebarWidth(windowMetrics.widthDp, windowMetrics.heightDp)
             }
-            val animatedSidebarWidth by animateDpAsState(
-                targetValue = if (useSidebar && sidebarExpanded) fullSidebarWidth else 0.dp,
-                animationSpec = ShioriMotion.navSpring(),
-                label = "shiori_adaptive_sidebar_width"
-            )
             val stablePaneWidthDp = remember(
                 windowMetrics.widthDp,
                 useSidebar,
                 useRail,
-                sidebarExpanded,
                 fullSidebarWidth
             ) {
                 val sideInset = when {
-                    useSidebar && sidebarExpanded -> fullSidebarWidth
+                    useSidebar -> fullSidebarWidth
                     useRail -> CompactRailWidthDp
                     else -> 0.dp
                 }
@@ -198,72 +182,50 @@ fun ShioriAdaptiveShell(
                 LocalWindowMetrics provides windowMetrics,
                 LocalStablePaneWidthDp provides stablePaneWidthDp
             ) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    if (useSidebar && animatedSidebarWidth > 1.dp) {
-                        Box(
-                            modifier = Modifier
-                                .width(animatedSidebarWidth)
-                                .fillMaxHeight()
-                                .clipToBounds()
-                        ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (useSidebar) {
                             ShioriSharedSidebar(
                                 selected = selectedDestination,
                                 onSelect = onSelectDestination,
-                                onCollapse = { sidebarExpanded = false },
                                 labels = effectiveLabels,
                                 footer = sidebarFooter,
                                 modifier = Modifier.width(fullSidebarWidth)
                             )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .fillMaxHeight()
-                                .background(colors.divider)
-                        )
-                    } else if (useRail) {
-                        ShioriCompactRail(
-                            selected = selectedDestination,
-                            onSelect = onSelectDestination,
-                            labels = effectiveLabels
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .fillMaxHeight()
-                                .background(colors.divider)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .background(paneBackground)
-                    ) {
-                        content()
-
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = useSidebar && !sidebarExpanded,
-                            enter = fadeIn(ShioriMotion.lyricalTween(ShioriMotion.NAV_DURATION_MS)) +
-                                slideInVertically(ShioriMotion.lyricalTween(ShioriMotion.NAV_DURATION_MS)) { -it / 2 },
-                            exit = fadeOut(ShioriMotion.lyricalTween(220)) +
-                                slideOutVertically(ShioriMotion.lyricalTween(220)) { -it / 2 },
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = 20.dp, top = 14.dp)
-                        ) {
-                            ShioriCollapsedTopBar(
+                            Box(
+                                modifier = Modifier
+                                    .width(0.5.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.divider)
+                            )
+                        } else if (useRail) {
+                            ShioriCompactRail(
                                 selected = selectedDestination,
-                                labels = effectiveLabels,
                                 onSelect = onSelectDestination,
-                                onExpand = { sidebarExpanded = true }
+                                labels = effectiveLabels
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(0.5.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.divider)
                             )
                         }
 
-                        if (floatingBottomBar != null) {
-                            floatingBottomBar()
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(paneBackground)
+                        ) {
+                            content()
                         }
+                    }
+
+                    // Overlay floating bar at full-window scope so Alignment.BottomCenter
+                    // aligns visually to the geometric center of the entire window.
+                    if (floatingBottomBar != null) {
+                        floatingBottomBar()
                     }
                 }
             }
@@ -281,7 +243,6 @@ private data class SidebarEntry(
 private fun ShioriSharedSidebar(
     selected: ShioriNavDestination,
     onSelect: (ShioriNavDestination) -> Unit,
-    onCollapse: () -> Unit,
     labels: ShioriShellLabels,
     footer: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier
@@ -331,52 +292,30 @@ private fun ShioriSharedSidebar(
             .background(sidebarBg)
             .padding(horizontal = 12.dp, vertical = 14.dp)
     ) {
-        // Brand Header
+        // Brand Header (clean, no redundant collapse toggle)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(44.dp)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = ShioriIcons.ShioriMark,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Text(
-                    text = labels.appTitle,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(colors.onBackground.copy(alpha = if (colors.isDark) 0.08f else 0.06f))
-                    .clickable(onClick = onCollapse),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = ShioriIcons.ViewSidebar,
-                    contentDescription = labels.collapseSidebar,
-                    tint = colors.onBackground.copy(alpha = 0.78f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+            Icon(
+                imageVector = ShioriIcons.ShioriMark,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = labels.appTitle,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         // Compact Sidebar Filter Field
@@ -588,12 +527,12 @@ private fun SidebarNavItem(
             isHovered -> colors.onBackground.copy(alpha = if (colors.isDark) 0.07f else 0.05f)
             else -> Color.Transparent
         },
-        animationSpec = ShioriMotion.lyricalTween(180),
+        animationSpec = ShioriMotion.lyricalTween(260),
         label = "sidebar_item_bg"
     )
     val textColor by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.onBackground.copy(alpha = 0.86f),
-        animationSpec = ShioriMotion.lyricalTween(180),
+        animationSpec = ShioriMotion.lyricalTween(260),
         label = "sidebar_item_text"
     )
     val iconTint = if (selected) colors.primary else colors.primary.copy(alpha = 0.85f)
@@ -624,94 +563,6 @@ private fun SidebarNavItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun ShioriCollapsedTopBar(
-    selected: ShioriNavDestination,
-    labels: ShioriShellLabels,
-    onSelect: (ShioriNavDestination) -> Unit,
-    onExpand: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = FlamingoTheme.colors
-    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
-    val capsuleBg = colors.cardBackground.copy(alpha = if (colors.isDark) 0.88f else 0.92f)
-    val quickTabs = remember(labels) {
-        listOf(
-            ShioriNavDestination.HOME to labels.home,
-            ShioriNavDestination.ALL_SONGS to labels.allSongs,
-            ShioriNavDestination.ALBUMS to labels.albums,
-            ShioriNavDestination.PLAYLISTS to labels.playlists,
-            ShioriNavDestination.SETTINGS to labels.settings
-        )
-    }
-
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .shadow(
-                    elevation = 10.dp,
-                    shape = CircleShape,
-                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.14f)
-                )
-                .clip(CircleShape)
-                .background(capsuleBg)
-                .hairlineBorder(CircleShape, color = borderColor)
-                .clickable(onClick = onExpand),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = ShioriIcons.ViewSidebar,
-                contentDescription = labels.expandSidebar,
-                tint = colors.onBackground,
-                modifier = Modifier.size(17.dp)
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .shadow(
-                    elevation = 10.dp,
-                    shape = CircleShape,
-                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.14f)
-                )
-                .clip(CircleShape)
-                .background(capsuleBg)
-                .hairlineBorder(CircleShape, color = borderColor)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            quickTabs.forEach { (dest, title) ->
-                val isSelected = dest == selected
-                Box(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSelected) colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
-                            else Color.Transparent
-                        )
-                        .clickable { onSelect(dest) }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = title,
-                        fontSize = 13.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) colors.primary else colors.textSecondary
-                    )
-                }
-            }
-        }
     }
 }
 

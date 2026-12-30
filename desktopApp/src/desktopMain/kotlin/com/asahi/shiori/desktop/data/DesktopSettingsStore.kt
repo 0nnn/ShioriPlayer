@@ -51,7 +51,7 @@ data class DesktopPersistedConfig(
     val rubyDictApiUrl: String = "",
     val embeddedLyricsFirst: Boolean = true,
     val lyricFilterCredits: Boolean = false,
-    val landscapeVerticalCjkEnabled: Boolean = true,
+    val landscapeVerticalCjkEnabled: Boolean = false,
     val trackLyricOffsets: Map<String, Int> = emptyMap(),
     val replayGainMode: String = ReplayGainMode.OFF.name,
     val replayGainPreampDb: Float = 0f,

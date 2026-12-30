@@ -195,8 +195,9 @@ fun NowPlayingLandscapeLayout(
                 .padding(contentPadding)
         ) {
             val isCompactHeight = maxHeight < 520.dp
+            val desktopBalancedLayout = showDesktopTopControls && !isCompactHeight
             val topChromeReserve = if (showDesktopTopControls) {
-                if (isCompactHeight) 34.dp else 44.dp
+                if (isCompactHeight) 34.dp else 18.dp
             } else {
                 if (isCompactHeight) 6.dp else 10.dp
             }
@@ -209,7 +210,13 @@ fun NowPlayingLandscapeLayout(
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(horizontal = if (isCompactHeight) 20.dp else 32.dp)
-                        .padding(bottom = if (isCompactHeight) 12.dp else 24.dp),
+                        .padding(
+                            bottom = when {
+                                showDesktopTopControls -> 0.dp
+                                isCompactHeight -> 12.dp
+                                else -> 24.dp
+                            }
+                        ),
                     horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 24.dp else 36.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -247,11 +254,114 @@ fun NowPlayingLandscapeLayout(
                                 )
                             }
                         }
+                    } else if (desktopBalancedLayout) {
+                        // Balanced vertically-centered column for wide Desktop/DeX screens:
+                        // Cover and controls share the exact same aligned width with generous breathing room.
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(0.44f)
+                                .fillMaxHeight()
+                                .padding(top = 24.dp, bottom = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val alignedWidth = minOf(maxWidth - 24.dp, 412.dp).coerceAtLeast(260.dp)
+                            val coverSize = minOf(
+                                alignedWidth - coverInset * 2,
+                                (maxHeight * 0.44f) - coverInset
+                            ).coerceIn(180.dp, 384.dp)
+                            val coverShape = remember { FlamingoRoundedCornerShape(12.dp) }
+
+                            Column(
+                                modifier = Modifier.width(alignedWidth),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(minOf(alignedWidth, (maxHeight * 0.46f).coerceAtLeast(180.dp))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = sharedCoverModifier.size(coverSize),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        ShioriCoverArt(
+                                            artworkUri = track.artworkUri,
+                                            contentDescription = track.title,
+                                            cornerRadius = 12.dp,
+                                            placeholderIconSize = 52.dp,
+                                            showHairlineBorder = false,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .shadow(
+                                                    elevation = 24.dp,
+                                                    shape = coverShape,
+                                                    ambientColor = Color.Black.copy(alpha = 0.28f),
+                                                    spotColor = Color.Black.copy(alpha = 0.36f)
+                                                )
+                                                .then(coverAnchorModifier)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(24.dp))
+
+                                LandscapeTrackMetaAndControls(
+                                    track = track,
+                                    currentPage = currentPage,
+                                    lyricsButtonActive = currentPage == NowPlayingPage.LYRIC ||
+                                        currentPage == NowPlayingPage.ALBUM,
+                                    isPlaying = isPlaying,
+                                    isFavorite = isFavorite,
+                                    displayFraction = displayFraction,
+                                    displayPositionMs = displayPositionMs,
+                                    safeDuration = safeDuration,
+                                    audioQuality = audioQuality,
+                                    showVolumeBar = settings.nowPlayingShowVolumeBar,
+                                    displayedVolume = displayedVolume,
+                                    activeOutputDevice = activeOutputDevice,
+                                    onToggleFavorite = onToggleFavorite,
+                                    onMoreClick = onMoreClick,
+                                    onSeekStart = { isSeeking = true },
+                                    onSeekFraction = { seekFraction = it },
+                                    onSeekEnd = {
+                                        val target = (seekFraction * safeDuration).toLong()
+                                        isSeeking = false
+                                        hapticTick()
+                                        onSeek(target)
+                                    },
+                                    onSeekCancel = { isSeeking = false },
+                                    onPrevious = onPrevious,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onNext = onNext,
+                                    onVolumeDragStart = {
+                                        isDraggingVolume = true
+                                        draftVolume = volumeFraction
+                                    },
+                                    onVolumeChange = {
+                                        draftVolume = it
+                                        onVolumeChange(it)
+                                    },
+                                    onVolumeDragEnd = {
+                                        isDraggingVolume = false
+                                        hapticTick()
+                                    },
+                                    onOpenOutputSwitcher = onOpenOutputSwitcher,
+                                    onToggleLyricPage = onToggleLyricPage,
+                                    onToggleQueuePage = onToggleQueuePage,
+                                    compact = false,
+                                    spacious = true,
+                                    progressAnchorModifier = progressAnchorModifier,
+                                    contentRevealAlphaProvider = contentRevealAlphaProvider
+                                )
+                            }
+                        }
                     } else {
                         Column(
                             modifier = Modifier
                                 .weight(0.43f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .padding(bottom = if (showDesktopTopControls) 16.dp else 0.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -343,7 +453,7 @@ fun NowPlayingLandscapeLayout(
                     // RIGHT PANE: Controls (in showcase mode), Queue, or Persistent Lyrics
                     Box(
                         modifier = Modifier
-                            .weight(if (useAlbumShowcaseRight) 0.54f else 0.57f)
+                            .weight(if (useAlbumShowcaseRight) 0.54f else if (desktopBalancedLayout) 0.56f else 0.57f)
                             .fillMaxHeight()
                     ) {
                         when {
@@ -408,6 +518,7 @@ fun NowPlayingLandscapeLayout(
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     val lyricAlpha = (1f - queueProgress).coerceIn(0f, 1f)
                                     val lyricOffsetMs = settings.effectiveLyricOffsetMs(track.uri)
+                                    val lyricBottomPadding = if (showDesktopTopControls) 0.dp else 52.dp
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -433,9 +544,11 @@ fun NowPlayingLandscapeLayout(
                                                 contentAlphaProvider = contentRevealAlphaProvider,
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .padding(bottom = 52.dp)
+                                                    .padding(bottom = lyricBottomPadding)
                                             )
                                         } else {
+                                            val fadeBottomStart = if (showDesktopTopControls) 0.89f else 0.80f
+                                            val fadeBottomEnd = if (showDesktopTopControls) 0.99f else 0.94f
                                             LyricView(
                                                 lyrics = lyrics,
                                                 activeLyricIndex = activeLyricIndex,
@@ -451,7 +564,7 @@ fun NowPlayingLandscapeLayout(
                                                 onBackgroundTap = {},
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .padding(bottom = 52.dp)
+                                                    .padding(bottom = lyricBottomPadding)
                                                     .graphicsLayer {
                                                         alpha = contentRevealAlphaProvider()
                                                         compositingStrategy = CompositingStrategy.Offscreen
@@ -462,8 +575,8 @@ fun NowPlayingLandscapeLayout(
                                                             brush = Brush.verticalGradient(
                                                                 0f to Color.Transparent,
                                                                 0.06f to Color.Black,
-                                                                0.80f to Color.Black,
-                                                                0.94f to Color.Transparent,
+                                                                fadeBottomStart to Color.Black,
+                                                                fadeBottomEnd to Color.Transparent,
                                                                 1f to Color.Transparent
                                                             ),
                                                             blendMode = BlendMode.DstIn
@@ -472,45 +585,48 @@ fun NowPlayingLandscapeLayout(
                                             )
                                         }
 
-                                        // Floating action row anchored cleanly at bottom of right pane
-                                        Row(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 24.dp, vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.Bottom
-                                        ) {
-                                            if (lyrics.hasTranslation || lyrics.hasRuby) {
-                                                TranslationFuriganaButton(
-                                                    isTranslateOn = settings.nowPlayingTranslation,
-                                                    hasRuby = lyrics.hasRuby,
-                                                    isFuriganaOn = settings.lyricFuriganaEnabled,
-                                                    onToggleTranslation = onToggleTranslation,
-                                                    onToggleFurigana = onToggleFurigana
-                                                )
-                                            } else {
-                                                Spacer(modifier = Modifier.size(40.dp))
-                                            }
+                                        // Mobile/tablet landscape keeps bottom-left translation + vocal capsule;
+                                        // Desktop places the translation/furigana toggle cleanly in the bottom-right corner.
+                                        if (!showDesktopTopControls) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.Bottom
+                                            ) {
+                                                if (lyrics.hasTranslation || lyrics.hasRuby) {
+                                                    TranslationFuriganaButton(
+                                                        isTranslateOn = settings.nowPlayingTranslation,
+                                                        hasRuby = lyrics.hasRuby,
+                                                        isFuriganaOn = settings.lyricFuriganaEnabled,
+                                                        onToggleTranslation = onToggleTranslation,
+                                                        onToggleFurigana = onToggleFurigana
+                                                    )
+                                                } else {
+                                                    Spacer(modifier = Modifier.size(40.dp))
+                                                }
 
-                                            if (showVocalSeparation && settings.vocalSeparationEnabled) {
-                                                val externalVocalGain = (1f - settings.vocalSeparationStrength)
-                                                    .coerceIn(0f, 1f)
-                                                VocalMicCapsule(
-                                                    isActive = settings.vocalSeparationActive,
-                                                    externalVocalGain = externalVocalGain,
-                                                    onSetActive = { active ->
-                                                        hapticClick()
-                                                        onSetVocalActive(active)
-                                                    },
-                                                    onDragStateChange = {},
-                                                    onVocalGainLive = { nextGain ->
-                                                        onVocalStrengthLive(1f - nextGain)
-                                                    },
-                                                    onVocalGainCommit = { finalGain ->
-                                                        onCommitVocalStrength(1f - finalGain)
-                                                    }
-                                                )
+                                                if (showVocalSeparation && settings.vocalSeparationEnabled) {
+                                                    val externalVocalGain = (1f - settings.vocalSeparationStrength)
+                                                        .coerceIn(0f, 1f)
+                                                    VocalMicCapsule(
+                                                        isActive = settings.vocalSeparationActive,
+                                                        externalVocalGain = externalVocalGain,
+                                                        onSetActive = { active ->
+                                                            hapticClick()
+                                                            onSetVocalActive(active)
+                                                        },
+                                                        onDragStateChange = {},
+                                                        onVocalGainLive = { nextGain ->
+                                                            onVocalStrengthLive(1f - nextGain)
+                                                        },
+                                                        onVocalGainCommit = { finalGain ->
+                                                            onCommitVocalStrength(1f - finalGain)
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -519,6 +635,7 @@ fun NowPlayingLandscapeLayout(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
+                                                .padding(top = if (showDesktopTopControls) 28.dp else 0.dp)
                                                 .graphicsLayer {
                                                     alpha = queueProgress
                                                     val s = 0.97f + 0.03f * queueProgress
@@ -607,6 +724,29 @@ fun NowPlayingLandscapeLayout(
                     }
                 }
             }
+
+            if (!useAlbumShowcaseRight &&
+                currentPage != NowPlayingPage.QUEUE &&
+                (lyrics.hasTranslation || lyrics.hasRuby)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 22.dp)
+                        .graphicsLayer {
+                            alpha = (1f - queueProgress).coerceIn(0f, 1f)
+                        }
+                ) {
+                    TranslationFuriganaButton(
+                        isTranslateOn = settings.nowPlayingTranslation,
+                        hasRuby = lyrics.hasRuby,
+                        isFuriganaOn = settings.lyricFuriganaEnabled,
+                        onToggleTranslation = onToggleTranslation,
+                        onToggleFurigana = onToggleFurigana,
+                        buttonSize = 36.dp
+                    )
+                }
+            }
         } else if (showTopDismissPill) {
             Box(
                 modifier = Modifier
@@ -667,6 +807,7 @@ private fun LandscapeTrackMetaAndControls(
     onToggleLyricPage: () -> Unit,
     onToggleQueuePage: () -> Unit,
     compact: Boolean,
+    spacious: Boolean = false,
     progressAnchorModifier: Modifier = Modifier,
     contentRevealAlphaProvider: () -> Float = { 1f }
 ) {
@@ -712,7 +853,7 @@ private fun LandscapeTrackMetaAndControls(
             )
         }
 
-        Spacer(modifier = Modifier.height(if (compact) 10.dp else 18.dp))
+        Spacer(modifier = Modifier.height(when { compact -> 10.dp; spacious -> 20.dp; else -> 18.dp }))
 
         SleekTrackSlider(
             fraction = displayFraction,
@@ -753,7 +894,7 @@ private fun LandscapeTrackMetaAndControls(
             )
         }
 
-        Spacer(modifier = Modifier.height(if (compact) 6.dp else 16.dp))
+        Spacer(modifier = Modifier.height(when { compact -> 6.dp; spacious -> 20.dp; else -> 16.dp }))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -817,7 +958,7 @@ private fun LandscapeTrackMetaAndControls(
         }
 
         if (showVolumeBar) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (spacious) 16.dp else 10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -867,7 +1008,7 @@ private fun LandscapeTrackMetaAndControls(
             }
         }
 
-        Spacer(modifier = Modifier.height(if (compact) 6.dp else 12.dp))
+        Spacer(modifier = Modifier.height(when { compact -> 6.dp; spacious -> 18.dp; else -> 12.dp }))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
