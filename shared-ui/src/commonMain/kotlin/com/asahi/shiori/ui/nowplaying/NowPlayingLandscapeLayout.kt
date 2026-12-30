@@ -265,6 +265,7 @@ fun NowPlayingLandscapeLayout(
                             contentAlignment = Alignment.Center
                         ) {
                             val alignedWidth = minOf(maxWidth - 24.dp, 412.dp).coerceAtLeast(260.dp)
+                            val coverFrameSize = minOf(alignedWidth, (maxHeight * 0.46f).coerceAtLeast(180.dp))
                             val coverSize = minOf(
                                 alignedWidth - coverInset * 2,
                                 (maxHeight * 0.44f) - coverInset
@@ -277,8 +278,7 @@ fun NowPlayingLandscapeLayout(
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Box(
-                                    modifier = Modifier
-                                        .size(minOf(alignedWidth, (maxHeight * 0.46f).coerceAtLeast(180.dp))),
+                                    modifier = Modifier.size(coverFrameSize),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Box(
