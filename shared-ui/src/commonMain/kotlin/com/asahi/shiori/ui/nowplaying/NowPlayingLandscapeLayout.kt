@@ -194,12 +194,43 @@ fun NowPlayingLandscapeLayout(
                 .fillMaxSize()
                 .padding(contentPadding)
         ) {
+            val rootWidth = maxWidth
             val isCompactHeight = maxHeight < 520.dp
             val desktopBalancedLayout = showDesktopTopControls && !isCompactHeight
             val topChromeReserve = if (showDesktopTopControls) {
                 if (isCompactHeight) 34.dp else 18.dp
             } else {
                 if (isCompactHeight) 6.dp else 10.dp
+            }
+            val outerHorizontalPadding = when {
+                isCompactHeight -> 20.dp
+                desktopBalancedLayout && rootWidth >= 1360.dp -> 64.dp
+                desktopBalancedLayout && rootWidth >= 1040.dp -> 48.dp
+                else -> 32.dp
+            }
+            val paneSpacing = when {
+                isCompactHeight -> 24.dp
+                desktopBalancedLayout && rootWidth >= 1360.dp -> 60.dp
+                desktopBalancedLayout && rootWidth >= 1040.dp -> 44.dp
+                else -> 36.dp
+            }
+            val effectiveLyricStyleConfig = remember(lyricStyleConfig, desktopBalancedLayout, rootWidth) {
+                if (!desktopBalancedLayout) {
+                    lyricStyleConfig
+                } else {
+                    val scale = when {
+                        rootWidth >= 1440.dp -> 1.18f
+                        rootWidth >= 1120.dp -> 1.10f
+                        else -> 1f
+                    }
+                    if (scale > 1f) {
+                        lyricStyleConfig.copy(
+                            fontSizeSp = (lyricStyleConfig.fontSizeSp * scale).coerceAtMost(44f)
+                        )
+                    } else {
+                        lyricStyleConfig
+                    }
+                }
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
@@ -209,7 +240,7 @@ fun NowPlayingLandscapeLayout(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = if (isCompactHeight) 20.dp else 32.dp)
+                        .padding(horizontal = outerHorizontalPadding)
                         .padding(
                             bottom = when {
                                 showDesktopTopControls -> 0.dp
@@ -217,7 +248,7 @@ fun NowPlayingLandscapeLayout(
                                 else -> 24.dp
                             }
                         ),
-                    horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 24.dp else 36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(paneSpacing),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // LEFT PANE: Cover + Controls (or large Cover only in vertical-mode Album showcase)
@@ -256,21 +287,27 @@ fun NowPlayingLandscapeLayout(
                         }
                     } else if (desktopBalancedLayout) {
                         // Balanced vertically-centered column for wide Desktop/DeX screens:
-                        // Cover and controls share the exact same aligned width with generous breathing room.
+                        // Cover and controls scale proportionally with viewport height and width.
                         BoxWithConstraints(
                             modifier = Modifier
-                                .weight(0.44f)
+                                .weight(0.45f)
                                 .fillMaxHeight()
-                                .padding(top = 24.dp, bottom = 28.dp),
+                                .padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            val alignedWidth = minOf(maxWidth - 24.dp, 412.dp).coerceAtLeast(260.dp)
-                            val coverFrameSize = minOf(alignedWidth, (maxHeight * 0.46f).coerceAtLeast(180.dp))
-                            val coverSize = minOf(
-                                alignedWidth - coverInset * 2,
-                                (maxHeight * 0.44f) - coverInset
-                            ).coerceIn(180.dp, 384.dp)
-                            val coverShape = remember { FlamingoRoundedCornerShape(12.dp) }
+                            val alignedWidth = minOf(
+                                maxWidth - 16.dp,
+                                (maxHeight * 0.62f).coerceIn(340.dp, 540.dp)
+                            ).coerceAtLeast(280.dp)
+                            val controlsReserve = if (settings.nowPlayingShowVolumeBar) 316.dp else 276.dp
+                            val maxCoverByHeight = (maxHeight - controlsReserve).coerceAtLeast(180.dp)
+                            val coverFrameSize = minOf(
+                                alignedWidth,
+                                maxCoverByHeight,
+                                (maxHeight * 0.56f).coerceAtLeast(180.dp)
+                            )
+                            val coverSize = (coverFrameSize - coverInset * 2).coerceIn(172.dp, 524.dp)
+                            val coverShape = remember { FlamingoRoundedCornerShape(14.dp) }
 
                             Column(
                                 modifier = Modifier.width(alignedWidth),
@@ -288,13 +325,13 @@ fun NowPlayingLandscapeLayout(
                                         ShioriCoverArt(
                                             artworkUri = track.artworkUri,
                                             contentDescription = track.title,
-                                            cornerRadius = 12.dp,
-                                            placeholderIconSize = 52.dp,
+                                            cornerRadius = 14.dp,
+                                            placeholderIconSize = 60.dp,
                                             showHairlineBorder = false,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .shadow(
-                                                    elevation = 24.dp,
+                                                    elevation = 28.dp,
                                                     shape = coverShape,
                                                     ambientColor = Color.Black.copy(alpha = 0.28f),
                                                     spotColor = Color.Black.copy(alpha = 0.36f)
@@ -304,7 +341,7 @@ fun NowPlayingLandscapeLayout(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(24.dp))
+                                Spacer(modifier = Modifier.height(22.dp))
 
                                 LandscapeTrackMetaAndControls(
                                     track = track,
@@ -453,7 +490,7 @@ fun NowPlayingLandscapeLayout(
                     // RIGHT PANE: Controls (in showcase mode), Queue, or Persistent Lyrics
                     Box(
                         modifier = Modifier
-                            .weight(if (useAlbumShowcaseRight) 0.54f else if (desktopBalancedLayout) 0.56f else 0.57f)
+                            .weight(if (useAlbumShowcaseRight) 0.54f else if (desktopBalancedLayout) 0.55f else 0.57f)
                             .fillMaxHeight()
                     ) {
                         when {
@@ -519,6 +556,7 @@ fun NowPlayingLandscapeLayout(
                                     val lyricAlpha = (1f - queueProgress).coerceIn(0f, 1f)
                                     val lyricOffsetMs = settings.effectiveLyricOffsetMs(track.uri)
                                     val lyricBottomPadding = if (showDesktopTopControls) 0.dp else 52.dp
+                                    val lyricEndPadding = if (desktopBalancedLayout) 16.dp else 0.dp
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -539,12 +577,12 @@ fun NowPlayingLandscapeLayout(
                                                 lyricTimeOffsetMs = lyricOffsetMs,
                                                 isPlaying = isPlaying,
                                                 isVisible = isVisible && currentPage != NowPlayingPage.QUEUE,
-                                                config = lyricStyleConfig,
+                                                config = effectiveLyricStyleConfig,
                                                 onSeekLine = onSeek,
                                                 contentAlphaProvider = contentRevealAlphaProvider,
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .padding(bottom = lyricBottomPadding)
+                                                    .padding(end = lyricEndPadding, bottom = lyricBottomPadding)
                                             )
                                         } else {
                                             val fadeBottomStart = if (showDesktopTopControls) 0.89f else 0.80f
@@ -557,14 +595,14 @@ fun NowPlayingLandscapeLayout(
                                                 lyricTimeOffsetMs = lyricOffsetMs,
                                                 isPlaying = isPlaying,
                                                 isVisible = isVisible && currentPage != NowPlayingPage.QUEUE,
-                                                config = lyricStyleConfig,
+                                                config = effectiveLyricStyleConfig,
                                                 compactHeight = false,
                                                 applyInternalFade = false,
                                                 onSeekLine = onSeek,
                                                 onBackgroundTap = {},
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .padding(bottom = lyricBottomPadding)
+                                                    .padding(end = lyricEndPadding, bottom = lyricBottomPadding)
                                                     .graphicsLayer {
                                                         alpha = contentRevealAlphaProvider()
                                                         compositingStrategy = CompositingStrategy.Offscreen
@@ -830,7 +868,11 @@ private fun LandscapeTrackMetaAndControls(
             ) {
                 Text(
                     text = track.title,
-                    fontSize = if (compact) 16.sp else 19.sp,
+                    fontSize = when {
+                        compact -> 16.sp
+                        spacious -> 21.sp
+                        else -> 19.sp
+                    },
                     fontWeight = FontWeight.Medium,
                     color = Color.White,
                     maxLines = 1,
@@ -838,7 +880,11 @@ private fun LandscapeTrackMetaAndControls(
                 )
                 Text(
                     text = track.artist,
-                    fontSize = if (compact) 14.sp else 16.5.sp,
+                    fontSize = when {
+                        compact -> 14.sp
+                        spacious -> 17.sp
+                        else -> 16.5.sp
+                    },
                     color = Color.White.copy(alpha = 0.52f),
                     maxLines = 1,
                     modifier = Modifier
@@ -853,7 +899,7 @@ private fun LandscapeTrackMetaAndControls(
             )
         }
 
-        Spacer(modifier = Modifier.height(when { compact -> 10.dp; spacious -> 20.dp; else -> 18.dp }))
+        Spacer(modifier = Modifier.height(when { compact -> 10.dp; spacious -> 18.dp; else -> 18.dp }))
 
         SleekTrackSlider(
             fraction = displayFraction,
@@ -869,9 +915,10 @@ private fun LandscapeTrackMetaAndControls(
                 .fillMaxWidth()
                 .height(20.dp)
         ) {
+            val timeFontSize = if (spacious) 12.sp else 11.5.sp
             Text(
                 text = formatTime((displayPositionMs / 1000L).coerceAtLeast(0L)),
-                fontSize = 11.5.sp,
+                fontSize = timeFontSize,
                 fontWeight = FontWeight.Medium,
                 color = Color.White.copy(alpha = 0.62f),
                 modifier = Modifier
@@ -885,7 +932,7 @@ private fun LandscapeTrackMetaAndControls(
             val remainSec = ((safeDuration - displayPositionMs).coerceAtLeast(0L) / 1000L)
             Text(
                 text = "-${formatTime(remainSec)}",
-                fontSize = 11.5.sp,
+                fontSize = timeFontSize,
                 fontWeight = FontWeight.Medium,
                 color = Color.White.copy(alpha = 0.62f),
                 modifier = Modifier
@@ -894,7 +941,23 @@ private fun LandscapeTrackMetaAndControls(
             )
         }
 
-        Spacer(modifier = Modifier.height(when { compact -> 6.dp; spacious -> 20.dp; else -> 16.dp }))
+        Spacer(modifier = Modifier.height(when { compact -> 6.dp; spacious -> 18.dp; else -> 16.dp }))
+
+        val transportIconSize = when {
+            compact -> 32.dp
+            spacious -> 42.dp
+            else -> 38.dp
+        }
+        val transportButtonSize = when {
+            compact -> 48.dp
+            spacious -> 60.dp
+            else -> 56.dp
+        }
+        val transportGap = when {
+            compact -> 28.dp
+            spacious -> 44.dp
+            else -> 38.dp
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -903,18 +966,18 @@ private fun LandscapeTrackMetaAndControls(
         ) {
             TransportIconButton(
                 icon = ShioriNowPlayingIcons.Rewind,
-                iconSize = if (compact) 32.dp else 38.dp,
-                buttonSize = if (compact) 48.dp else 56.dp,
+                iconSize = transportIconSize,
+                buttonSize = transportButtonSize,
                 contentDescription = strings.actionPrevious,
                 onClick = {
                     hapticClick()
                     onPrevious()
                 }
             )
-            Spacer(modifier = Modifier.width(if (compact) 28.dp else 38.dp))
+            Spacer(modifier = Modifier.width(transportGap))
             Box(
                 modifier = Modifier
-                    .size(if (compact) 48.dp else 56.dp)
+                    .size(transportButtonSize)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = ripple(bounded = false)
@@ -940,15 +1003,15 @@ private fun LandscapeTrackMetaAndControls(
                         },
                         contentDescription = if (playing) strings.actionPause else strings.actionPlay,
                         tint = Color.White,
-                        modifier = Modifier.size(if (compact) 32.dp else 38.dp)
+                        modifier = Modifier.size(transportIconSize)
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(if (compact) 28.dp else 38.dp))
+            Spacer(modifier = Modifier.width(transportGap))
             TransportIconButton(
                 icon = ShioriNowPlayingIcons.FastForward,
-                iconSize = if (compact) 32.dp else 38.dp,
-                buttonSize = if (compact) 48.dp else 56.dp,
+                iconSize = transportIconSize,
+                buttonSize = transportButtonSize,
                 contentDescription = strings.actionNext,
                 onClick = {
                     hapticClick()

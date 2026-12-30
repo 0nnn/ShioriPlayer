@@ -219,6 +219,10 @@ fun ShioriWorkspaceScreen(
                                     }
 
                                     Key.Escape -> when {
+                                        platformHost.isFullscreen && platformHost.supportsFullscreenToggle -> {
+                                            platformHost.onToggleFullscreen()
+                                            true
+                                        }
                                         nowPlayingExpanded -> {
                                             nowPlayingExpanded = false
                                             true

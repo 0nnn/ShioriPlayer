@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +51,6 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -60,6 +60,9 @@ import com.asahi.shiori.desktop.data.DesktopAppPaths
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
+import com.asahi.shiori.desktop.ui.DesktopTitleBar
+import com.asahi.shiori.desktop.ui.DesktopWindowController
+import com.asahi.shiori.desktop.ui.DesktopWindowResizeHandles
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.ReplayGainMode
 import com.asahi.shiori.domain.model.ThemeMode
@@ -95,6 +98,8 @@ import java.awt.dnd.DnDConstants
 import java.awt.dnd.DropTarget
 import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.io.File
 import java.net.URI
 import javax.swing.JFileChooser
@@ -131,12 +136,15 @@ fun main() = application {
         )
     }
     val windowIcon = remember { loadDesktopWindowIcon() }
+    val closeApp: () -> Unit = {
+        playbackController.close()
+        appScope.cancel()
+        exitApplication()
+    }
 
     LaunchedEffect(sleepTimerManager) {
         sleepTimerManager.exitAppEvents.collect {
-            playbackController.close()
-            appScope.cancel()
-            exitApplication()
+            closeApp()
         }
     }
 
@@ -151,37 +159,46 @@ fun main() = application {
         size = DpSize(1260.dp, 840.dp),
         position = WindowPosition(Alignment.Center)
     )
-    var lastNonFullscreenPlacement by remember { mutableStateOf(WindowPlacement.Floating) }
-
-    val toggleFullscreen: () -> Unit = {
-        if (windowState.placement == WindowPlacement.Fullscreen) {
-            windowState.placement = lastNonFullscreenPlacement
-        } else {
-            lastNonFullscreenPlacement = windowState.placement
-            windowState.placement = WindowPlacement.Fullscreen
-        }
-    }
+    val windowController = remember { DesktopWindowController() }
+    var hostWindow by remember { mutableStateOf<java.awt.Window?>(null) }
 
     Window(
-        onCloseRequest = {
-            playbackController.close()
-            appScope.cancel()
-            exitApplication()
-        },
+        onCloseRequest = closeApp,
         state = windowState,
         title = "Shiori",
         icon = windowIcon,
+        undecorated = true,
         onKeyEvent = { event ->
-            if (event.type == KeyEventType.KeyDown && event.key == Key.F11) {
-                toggleFullscreen()
-                true
-            } else {
-                false
+            if (event.type != KeyEventType.KeyDown) return@Window false
+            when (event.key) {
+                Key.F11 -> {
+                    hostWindow?.let { windowController.toggleFullscreen(it) }
+                    true
+                }
+                Key.Escape -> if (windowController.isFullscreen) {
+                    hostWindow?.let { windowController.toggleFullscreen(it) }
+                    true
+                } else {
+                    false
+                }
+                else -> false
             }
         }
     ) {
+        val appSettings by settingsStore.settings.collectAsState()
+        SideEffect {
+            hostWindow = window
+        }
         window.minimumSize = Dimension(680, 540)
+
         DisposableEffect(window) {
+            val moveListener = object : ComponentAdapter() {
+                override fun componentMoved(e: ComponentEvent?) {
+                    windowController.onUserDraggedWindow(window)
+                }
+            }
+            window.addComponentListener(moveListener)
+
             val dropTarget = DropTarget(
                 window.contentPane,
                 DnDConstants.ACTION_COPY,
@@ -230,17 +247,44 @@ fun main() = application {
                 true
             )
             onDispose {
+                window.removeComponentListener(moveListener)
                 dropTarget.isActive = false
                 window.contentPane.dropTarget = null
             }
         }
-        ShioriDesktopApp(
-            settingsStore = settingsStore,
-            libraryRepo = libraryRepo,
-            playbackController = playbackController,
-            isFullscreen = windowState.placement == WindowPlacement.Fullscreen,
-            onToggleFullscreen = toggleFullscreen
-        )
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (!windowController.isFullscreen) {
+                    FlamingoTheme(themeMode = appSettings.themeMode) {
+                        DesktopTitleBar(
+                            isMaximized = windowController.isMaximized,
+                            onMinimize = { windowController.minimize(window) },
+                            onToggleMaximize = { windowController.toggleMaximize(window) },
+                            onClose = closeApp
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    ShioriDesktopApp(
+                        settingsStore = settingsStore,
+                        libraryRepo = libraryRepo,
+                        playbackController = playbackController,
+                        isFullscreen = windowController.isFullscreen,
+                        onToggleFullscreen = { windowController.toggleFullscreen(window) }
+                    )
+                }
+            }
+
+            DesktopWindowResizeHandles(
+                window = window,
+                enabled = !windowController.isFullscreen && !windowController.isMaximized
+            )
+        }
     }
 }
 
