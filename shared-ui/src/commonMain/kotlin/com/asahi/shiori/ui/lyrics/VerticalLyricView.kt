@@ -425,10 +425,12 @@ private fun VerticalLyricColumnItem(
         label = "vlyric_blur_dp"
     )
 
+    val columnHorizontalPadding = (mainStyle.fontSize.value * 0.50f).coerceIn(12f, 20f).dp
+
     Box(
         modifier = Modifier
             .fillMaxHeight()
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = columnHorizontalPadding)
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },

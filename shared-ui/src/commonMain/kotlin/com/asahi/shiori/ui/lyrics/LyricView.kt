@@ -382,6 +382,11 @@ private fun LyricLineItem(
         label = "lyric_blur_dp"
     )
 
+    val clampedFontSp = config.fontSizeSp.coerceIn(18f, 44f)
+    val lineVerticalPadding = (clampedFontSp * 0.42f).coerceIn(10f, 20f).dp
+    val translationTopPadding = (clampedFontSp * 0.16f).coerceIn(4f, 8f).dp
+    val interludeVerticalPadding = (clampedFontSp * 0.30f).coerceIn(6f, 14f).dp
+
     if (line.isInterlude) {
         val durationMs = (nextLineStartMs - line.startMs).coerceAtLeast(1L)
         val showInterlude = isCurrent && durationMs > 1200L
@@ -391,8 +396,8 @@ private fun LyricLineItem(
                 .padding(
                     start = if (isRightAligned) 56.dp else 28.dp,
                     end = if (isRightAligned) 28.dp else 56.dp,
-                    top = if (showInterlude) 6.dp else 0.dp,
-                    bottom = if (showInterlude) 6.dp else 0.dp
+                    top = if (showInterlude) interludeVerticalPadding else 0.dp,
+                    bottom = if (showInterlude) interludeVerticalPadding else 0.dp
                 )
                 .graphicsLayer {
                     scaleX = scale
@@ -430,7 +435,7 @@ private fun LyricLineItem(
 
     val useDynamicSweep = line.isWordTimed || (config.smartWordByWord && isCurrent)
 
-    // Left padding 28.dp matches PlayingBar cover edge exactly
+    // Left padding 28.dp matches PlayingBar cover edge exactly; vertical spacing scales with font size
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -444,7 +449,7 @@ private fun LyricLineItem(
                 translationY = waveTranslationY()
                 transformOrigin = origin
             }
-            .padding(vertical = 8.dp),
+            .padding(vertical = lineVerticalPadding),
         horizontalAlignment = viewAlign
     ) {
         Column(
@@ -496,7 +501,7 @@ private fun LyricLineItem(
                     letterSpacing = 0.2.sp,
                     textAlign = if (isRightAligned) TextAlign.End else TextAlign.Start,
                     modifier = Modifier
-                        .padding(top = 4.dp)
+                        .padding(top = translationTopPadding)
                         .graphicsLayer {
                             alpha = 0.36f + 0.36f * activeProgress.value
                             compositingStrategy = CompositingStrategy.ModulateAlpha
