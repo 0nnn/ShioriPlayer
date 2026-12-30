@@ -8,12 +8,18 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -28,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -47,10 +54,16 @@ import androidx.compose.ui.unit.sp
 import com.asahi.shiori.domain.LibraryAggregator
 import com.asahi.shiori.domain.model.MediaAlbum
 import com.asahi.shiori.domain.model.MediaArtist
+import com.asahi.shiori.domain.model.MediaPlaylist
 import com.asahi.shiori.domain.port.LibraryPort
 import com.asahi.shiori.domain.port.PlaybackPort
 import com.asahi.shiori.domain.port.SettingsPort
+import com.asahi.shiori.lyrics.model.VerticalLyricHelper
 import com.asahi.shiori.ui.components.LocalBottomBarInset
+import com.asahi.shiori.ui.components.LocalShioriPlatformHost
+import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.components.effects.SharedFloatingLightBackground
+import com.asahi.shiori.ui.components.hairlineBorder
 import com.asahi.shiori.ui.home.HomeContent
 import com.asahi.shiori.ui.library.AlbumDetailContent
 import com.asahi.shiori.ui.library.AlbumsContent
@@ -58,6 +71,11 @@ import com.asahi.shiori.ui.library.ArtistDetailContent
 import com.asahi.shiori.ui.library.ArtistsContent
 import com.asahi.shiori.ui.library.PlaylistsContent
 import com.asahi.shiori.ui.library.TrackListContent
+import com.asahi.shiori.ui.lyrics.LyricStyleConfig
+import com.asahi.shiori.ui.nowplaying.MoreMenuPage
+import com.asahi.shiori.ui.nowplaying.NowPlayingLandscapeLayout
+import com.asahi.shiori.ui.nowplaying.NowPlayingMoreSheetContent
+import com.asahi.shiori.ui.nowplaying.NowPlayingPage
 import com.asahi.shiori.ui.shell.ShioriAdaptiveShell
 import com.asahi.shiori.ui.shell.ShioriNavDestination
 import com.asahi.shiori.ui.shell.ShioriShellLabels
@@ -157,6 +175,7 @@ fun ShioriWorkspaceScreen(
                 val rootMetrics = remember(maxWidth, maxHeight) {
                     ShioriWindowMetrics(widthDp = maxWidth, heightDp = maxHeight)
                 }
+                val platformHost = LocalShioriPlatformHost.current
                 CompositionLocalProvider(LocalWindowMetrics provides rootMetrics) {
                     Box(
                         modifier = Modifier
@@ -167,6 +186,13 @@ fun ShioriWorkspaceScreen(
                             .onKeyEvent { event ->
                                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                                 when (event.key) {
+                                    Key.F11 -> if (platformHost.supportsFullscreenToggle) {
+                                        platformHost.onToggleFullscreen()
+                                        true
+                                    } else {
+                                        false
+                                    }
+
                                     Key.Escape -> when {
                                         nowPlayingExpanded -> {
                                             nowPlayingExpanded = false
@@ -525,8 +551,10 @@ fun ShioriWorkspaceScreen(
                                 playbackPort = playbackPort,
                                 state = playbackState,
                                 settings = settings,
+                                playlists = playlists,
                                 favoriteUris = favoriteUris,
                                 onToggleFavorite = onToggleFavorite,
+                                onAddToPlaylist = onAddToPlaylist,
                                 onCollapse = { nowPlayingExpanded = false },
                                 onUpdateSettings = { transform ->
                                     scope.launch { settingsPort.update(transform) }
@@ -571,48 +599,212 @@ private fun LocalPositionMiniPlayerBar(
 }
 
 /**
- * Isolates high-frequency `positionMs` inside the NowPlaying overlay scope.
+ * Isolates high-frequency `positionMs` inside the single-source NowPlaying stage
+ * ([SharedFloatingLightBackground] + [NowPlayingLandscapeLayout] + [NowPlayingMoreSheetContent]).
  */
 @Composable
 private fun LocalPositionNowPlayingOverlay(
     playbackPort: PlaybackPort,
     state: com.asahi.shiori.playback.SharedPlaybackState,
     settings: com.asahi.shiori.domain.model.AppSettings,
+    playlists: List<MediaPlaylist>,
     favoriteUris: Set<String>,
     onToggleFavorite: (String) -> Unit,
+    onAddToPlaylist: (Long, String) -> Unit,
     onCollapse: () -> Unit,
     onUpdateSettings: ((com.asahi.shiori.domain.model.AppSettings) -> com.asahi.shiori.domain.model.AppSettings) -> Unit,
     showVolumeSlider: Boolean
 ) {
+    val currentTrack = state.currentTrack ?: return
     val positionMs by playbackPort.positionMs.collectAsState()
-    val currentUri = state.currentTrack?.uri
-    ShioriSharedNowPlayingView(
-        state = state,
-        positionMs = positionMs,
-        settings = settings,
-        isFavorite = currentUri != null && currentUri in favoriteUris,
-        onToggleFavorite = {
-            if (currentUri != null) onToggleFavorite(currentUri)
-        },
-        onCollapse = onCollapse,
-        onTogglePlayPause = playbackPort::togglePlayPause,
-        onPrevious = playbackPort::seekToPrevious,
-        onNext = playbackPort::seekToNext,
-        onSeekTo = playbackPort::seekTo,
-        onVolumeChange = playbackPort::setVolume,
-        onToggleShuffle = playbackPort::toggleShuffle,
-        onCycleRepeat = playbackPort::cycleRepeatMode,
-        onSkipToQueueIndex = playbackPort::skipToQueueIndex,
-        onRemoveFromQueue = playbackPort::removeFromQueue,
-        onToggleRuby = {
-            onUpdateSettings { it.copy(lyricFuriganaEnabled = !it.lyricFuriganaEnabled) }
-        },
-        onToggleTranslation = {
-            onUpdateSettings { it.copy(nowPlayingTranslation = !it.nowPlayingTranslation) }
-        },
-        onToggleVerticalCjk = {
-            onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = !it.landscapeVerticalCjkEnabled) }
-        },
-        showVolumeSlider = showVolumeSlider
-    )
+    val sleepTimerState by playbackPort.sleepTimerState.collectAsState()
+    val strings = LocalShioriStrings.current
+
+    var currentPage by remember { mutableStateOf(NowPlayingPage.LYRIC) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var moreMenuPage by remember { mutableStateOf(MoreMenuPage.Main) }
+    var showOutputPopover by remember { mutableStateOf(false) }
+
+    val useVerticalCjk = remember(settings.landscapeVerticalCjkEnabled, state.lyrics) {
+        settings.landscapeVerticalCjkEnabled && VerticalLyricHelper.isCjkVerticalEligible(state.lyrics)
+    }
+    val lyricStyleConfig = remember(
+        settings.lyricFontSizeSp,
+        settings.lyricWeight,
+        settings.lyricLineBalance,
+        settings.lyricFuriganaEnabled,
+        settings.nowPlayingTranslation,
+        settings.lyricBlurEffect
+    ) {
+        LyricStyleConfig(
+            fontSizeSp = settings.lyricFontSizeSp,
+            weight = settings.lyricWeight,
+            lineBalance = settings.lyricLineBalance,
+            showFurigana = settings.lyricFuriganaEnabled,
+            showTranslation = settings.nowPlayingTranslation,
+            smartWordByWord = false,
+            blurEnabled = settings.lyricBlurEffect
+        )
+    }
+    val effectiveSettings = remember(settings, showVolumeSlider) {
+        if (showVolumeSlider) settings else settings.copy(nowPlayingShowVolumeBar = false)
+    }
+    val effectiveLyricOffsetMs = settings.effectiveLyricOffsetMs(currentTrack.uri)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        SharedFloatingLightBackground(
+            artworkUri = currentTrack.artworkUri,
+            isPlaying = state.isPlaying,
+            isVisible = true,
+            driftEnabled = true,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        NowPlayingLandscapeLayout(
+            track = currentTrack,
+            currentPage = currentPage,
+            isPlaying = state.isPlaying,
+            isVisible = true,
+            isFavorite = currentTrack.uri in favoriteUris,
+            positionMs = positionMs,
+            durationMs = state.durationMs,
+            positionProvider = { playbackPort.positionMs.value },
+            activeLyricIndex = state.activeLyricIndex,
+            lyrics = state.lyrics,
+            lyricStyleConfig = lyricStyleConfig,
+            audioQuality = state.audioQuality,
+            settings = effectiveSettings,
+            queue = state.queue,
+            playOrderIndices = state.playOrderIndices,
+            currentIndex = state.currentIndex,
+            shuffleEnabled = state.shuffleEnabled,
+            repeatMode = state.repeatMode,
+            volumeFraction = state.volume,
+            activeOutputDevice = null,
+            onDismiss = onCollapse,
+            onToggleFavorite = { onToggleFavorite(currentTrack.uri) },
+            onMoreClick = {
+                showOutputPopover = false
+                showMoreSheet = true
+            },
+            onSeek = playbackPort::seekTo,
+            onPrevious = playbackPort::seekToPrevious,
+            onTogglePlayPause = playbackPort::togglePlayPause,
+            onNext = playbackPort::seekToNext,
+            onToggleTranslation = {
+                onUpdateSettings { it.copy(nowPlayingTranslation = !it.nowPlayingTranslation) }
+            },
+            onToggleFurigana = {
+                onUpdateSettings { it.copy(lyricFuriganaEnabled = !it.lyricFuriganaEnabled) }
+            },
+            onVolumeChange = playbackPort::setVolume,
+            onOpenOutputSwitcher = {
+                showMoreSheet = false
+                showOutputPopover = !showOutputPopover
+            },
+            onToggleLyricPage = {
+                currentPage = NowPlayingPage.LYRIC
+            },
+            onToggleQueuePage = {
+                currentPage = if (currentPage == NowPlayingPage.QUEUE) {
+                    NowPlayingPage.LYRIC
+                } else {
+                    NowPlayingPage.QUEUE
+                }
+            },
+            onToggleShuffle = playbackPort::toggleShuffle,
+            onCycleRepeat = playbackPort::cycleRepeatMode,
+            onSelectQueueIndex = playbackPort::skipToQueueIndex,
+            useAlbumShowcase = false,
+            useVerticalCjk = useVerticalCjk,
+            showVocalSeparation = false,
+            contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp),
+            modifier = Modifier.fillMaxSize()
+        )
+
+        AnimatedVisibility(
+            visible = showOutputPopover,
+            enter = fadeIn(ShioriMotion.lyricalTween(180)),
+            exit = fadeOut(ShioriMotion.lyricalTween(160)),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 36.dp, bottom = 84.dp)
+        ) {
+            val popoverShape = remember { FlamingoRoundedCornerShape(16.dp) }
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .shadow(18.dp, popoverShape, spotColor = Color.Black.copy(alpha = 0.45f))
+                    .clip(popoverShape)
+                    .background(Color(0xE01C1D24), popoverShape)
+                    .hairlineBorder(popoverShape, color = Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = ShioriIcons.Devices,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = strings.outputCardTitle,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.95f)
+                    )
+                }
+                Text(
+                    text = strings.outputLocalDevice,
+                    fontSize = 12.5.sp,
+                    color = Color.White.copy(alpha = 0.78f)
+                )
+                Text(
+                    text = strings.outputConnectHint,
+                    fontSize = 11.5.sp,
+                    color = Color.White.copy(alpha = 0.50f)
+                )
+            }
+        }
+
+        NowPlayingMoreSheetContent(
+            visible = showMoreSheet,
+            isTopAnchor = false,
+            track = currentTrack,
+            isFavorite = currentTrack.uri in favoriteUris,
+            playlists = playlists,
+            lyricTimeOffsetMs = effectiveLyricOffsetMs,
+            sleepTimerState = sleepTimerState,
+            currentPage = moreMenuPage,
+            onPageChange = { moreMenuPage = it },
+            onToggleFavorite = { onToggleFavorite(currentTrack.uri) },
+            onAddToPlaylist = { playlistId ->
+                onAddToPlaylist(playlistId, currentTrack.uri)
+            },
+            onAdjustLyricOffset = { delta ->
+                onUpdateSettings { prev ->
+                    val nextOffset = (prev.effectiveLyricOffsetMs(currentTrack.uri) + delta)
+                        .coerceIn(-10_000, 10_000)
+                    val nextMap = prev.trackLyricOffsets.toMutableMap()
+                    if (nextOffset == 0) nextMap.remove(currentTrack.uri) else nextMap[currentTrack.uri] = nextOffset
+                    prev.copy(trackLyricOffsets = nextMap)
+                }
+            },
+            onResetLyricOffset = {
+                onUpdateSettings { prev ->
+                    val nextMap = prev.trackLyricOffsets.toMutableMap()
+                    nextMap.remove(currentTrack.uri)
+                    prev.copy(trackLyricOffsets = nextMap)
+                }
+            },
+            onStartSleepTimer = playbackPort::startSleepTimer,
+            onCancelSleepTimer = playbackPort::cancelSleepTimer,
+            onLoadTagDetails = { playbackPort.loadTrackTagDetails(currentTrack) },
+            onDismiss = { showMoreSheet = false }
+        )
+    }
 }

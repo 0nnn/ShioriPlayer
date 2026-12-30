@@ -1,5 +1,8 @@
 package com.asahi.shiori.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,25 +23,34 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -51,10 +63,18 @@ import com.asahi.shiori.desktop.data.DesktopSettingsStore
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.ReplayGainMode
 import com.asahi.shiori.domain.model.ThemeMode
+import com.asahi.shiori.lyrics.ai.AiTranslationCache
+import com.asahi.shiori.lyrics.ai.AiTranslationService
+import com.asahi.shiori.lyrics.ruby.RubyDictRepository
+import com.asahi.shiori.playback.SleepTimerManager
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
 import com.asahi.shiori.ui.components.FlamingoSwitch
+import com.asahi.shiori.ui.components.LocalShioriFormFactor
+import com.asahi.shiori.ui.components.LocalShioriPlatformHost
+import com.asahi.shiori.ui.components.ShioriFormFactor
 import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.components.ShioriPlatformHost
 import com.asahi.shiori.ui.screens.ShioriWorkspaceScreen
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.strings.ShioriLanguage
@@ -63,15 +83,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.skia.Image as SkiaImage
+import java.awt.Desktop
 import java.awt.Dimension
+import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.StringSelection
 import java.awt.dnd.DnDConstants
 import java.awt.dnd.DropTarget
 import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
 import java.io.File
+import java.net.URI
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
 
@@ -87,11 +112,33 @@ fun main() = application {
             indexCacheFile = DesktopAppPaths.libraryIndexFile
         )
     }
+    val rubyDictRepository = remember { RubyDictRepository(DesktopAppPaths.rubyDictCacheDir) }
+    val aiTranslationService = remember { AiTranslationService() }
+    val aiTranslationCache = remember { AiTranslationCache(DesktopAppPaths.aiTranslationCacheDir) }
+    val sleepTimerManager = remember { SleepTimerManager(appScope, System::currentTimeMillis) }
     val audioEngine = remember { DesktopAudioEngine() }
     val playbackController = remember {
-        DesktopPlaybackController(audioEngine, scanner, libraryRepo, settingsStore, appScope)
+        DesktopPlaybackController(
+            engine = audioEngine,
+            scanner = scanner,
+            libraryRepository = libraryRepo,
+            settingsStore = settingsStore,
+            scope = appScope,
+            rubyDictRepository = rubyDictRepository,
+            aiTranslationService = aiTranslationService,
+            aiTranslationCache = aiTranslationCache,
+            sleepTimerManager = sleepTimerManager
+        )
     }
     val windowIcon = remember { loadDesktopWindowIcon() }
+
+    LaunchedEffect(sleepTimerManager) {
+        sleepTimerManager.exitAppEvents.collect {
+            playbackController.close()
+            appScope.cancel()
+            exitApplication()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -104,6 +151,16 @@ fun main() = application {
         size = DpSize(1260.dp, 840.dp),
         position = WindowPosition(Alignment.Center)
     )
+    var lastNonFullscreenPlacement by remember { mutableStateOf(WindowPlacement.Floating) }
+
+    val toggleFullscreen: () -> Unit = {
+        if (windowState.placement == WindowPlacement.Fullscreen) {
+            windowState.placement = lastNonFullscreenPlacement
+        } else {
+            lastNonFullscreenPlacement = windowState.placement
+            windowState.placement = WindowPlacement.Fullscreen
+        }
+    }
 
     Window(
         onCloseRequest = {
@@ -113,7 +170,15 @@ fun main() = application {
         },
         state = windowState,
         title = "Shiori",
-        icon = windowIcon
+        icon = windowIcon,
+        onKeyEvent = { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.F11) {
+                toggleFullscreen()
+                true
+            } else {
+                false
+            }
+        }
     ) {
         window.minimumSize = Dimension(680, 540)
         DisposableEffect(window) {
@@ -172,7 +237,9 @@ fun main() = application {
         ShioriDesktopApp(
             settingsStore = settingsStore,
             libraryRepo = libraryRepo,
-            playbackController = playbackController
+            playbackController = playbackController,
+            isFullscreen = windowState.placement == WindowPlacement.Fullscreen,
+            onToggleFullscreen = toggleFullscreen
         )
     }
 }
@@ -181,7 +248,9 @@ fun main() = application {
 fun ShioriDesktopApp(
     settingsStore: DesktopSettingsStore,
     libraryRepo: DesktopLibraryRepository,
-    playbackController: DesktopPlaybackController
+    playbackController: DesktopPlaybackController,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val persistedConfig by settingsStore.config.collectAsState()
@@ -190,9 +259,42 @@ fun ShioriDesktopApp(
     val language = remember(persistedConfig.appLanguage) {
         ShioriLanguage.fromStored(persistedConfig.appLanguage)
     }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            delay(2200L)
+            toastMessage = null
+        }
+    }
 
     LaunchedEffect(Unit) {
         libraryRepo.refreshLibrary()
+    }
+
+    val platformHost = remember(isFullscreen, onToggleFullscreen) {
+        ShioriPlatformHost(
+            formFactor = ShioriFormFactor.DESKTOP,
+            isFullscreen = isFullscreen,
+            supportsFullscreenToggle = true,
+            onToggleFullscreen = onToggleFullscreen,
+            onCopyToClipboard = { _, text ->
+                runCatching {
+                    val clipboard = Toolkit.getDefaultToolkit().systemClipboard
+                    clipboard.setContents(StringSelection(text), null)
+                }
+            },
+            onOpenExternalUrl = { url ->
+                runCatching {
+                    if (Desktop.isDesktopSupported()) {
+                        Desktop.getDesktop().browse(URI(url))
+                    }
+                }
+            },
+            onShowMessage = { msg ->
+                toastMessage = msg
+            }
+        )
     }
 
     val pickFolderAction: () -> Unit = {
@@ -203,37 +305,68 @@ fun ShioriDesktopApp(
         }
     }
 
-    ShioriWorkspaceScreen(
-        playbackPort = playbackController,
-        libraryPort = libraryRepo,
-        settingsPort = settingsStore,
-        language = language,
-        errorBanner = lastError,
-        showVolumeSlider = true,
-        emptyState = {
-            DesktopEmptyLibraryCard(onAddFolder = pickFolderAction)
-        },
-        settingsContent = {
-            DesktopSettingsPane(
-                settings = appSettings,
+    CompositionLocalProvider(
+        LocalShioriFormFactor provides ShioriFormFactor.DESKTOP,
+        LocalShioriPlatformHost provides platformHost
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ShioriWorkspaceScreen(
+                playbackPort = playbackController,
+                libraryPort = libraryRepo,
+                settingsPort = settingsStore,
                 language = language,
-                musicFolders = persistedConfig.musicFolders,
-                backendLabel = playbackController.backendLabel,
-                onSelectTheme = { mode ->
-                    scope.launch { settingsStore.update { it.copy(themeMode = mode) } }
+                errorBanner = lastError,
+                showVolumeSlider = true,
+                emptyState = {
+                    DesktopEmptyLibraryCard(onAddFolder = pickFolderAction)
                 },
-                onSelectLanguage = { lang ->
-                    scope.launch { settingsStore.updateConfig { it.copy(appLanguage = lang.tag) } }
-                },
-                onUpdateSettings = { transform ->
-                    scope.launch { settingsStore.update(transform) }
-                },
-                onAddFolder = pickFolderAction,
-                onRemoveFolder = { path -> scope.launch { libraryRepo.removeMusicFolder(path) } },
-                onRescan = { scope.launch { libraryRepo.refreshLibrary() } }
+                settingsContent = {
+                    DesktopSettingsPane(
+                        settings = appSettings,
+                        language = language,
+                        musicFolders = persistedConfig.musicFolders,
+                        backendLabel = playbackController.backendLabel,
+                        onSelectTheme = { mode ->
+                            scope.launch { settingsStore.update { it.copy(themeMode = mode) } }
+                        },
+                        onSelectLanguage = { lang ->
+                            scope.launch { settingsStore.updateConfig { it.copy(appLanguage = lang.tag) } }
+                        },
+                        onUpdateSettings = { transform ->
+                            scope.launch { settingsStore.update(transform) }
+                        },
+                        onAddFolder = pickFolderAction,
+                        onRemoveFolder = { path -> scope.launch { libraryRepo.removeMusicFolder(path) } },
+                        onRescan = { scope.launch { libraryRepo.refreshLibrary() } }
+                    )
+                }
             )
+
+            AnimatedVisibility(
+                visible = toastMessage != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 20.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .shadow(14.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.4f))
+                        .clip(CircleShape)
+                        .background(Color(0xE61F2028))
+                        .padding(horizontal = 18.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = toastMessage.orEmpty(),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.94f)
+                    )
+                }
+            }
         }
-    )
+    }
 }
 
 @Composable

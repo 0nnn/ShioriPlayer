@@ -1,6 +1,5 @@
 package com.asahi.shiori.ui.nowplaying
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,35 +28,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.ui.components.ShioriIcons
-import com.asahi.shiori.R
-import com.asahi.shiori.domain.model.Playlist
-import com.asahi.shiori.domain.model.Track
+import com.asahi.shiori.domain.model.MediaPlaylist
+import com.asahi.shiori.domain.model.MediaTrack
 import com.asahi.shiori.domain.model.TrackTagDetails
-import com.asahi.shiori.ui.components.FlamingoHaptics
-import com.asahi.shiori.ui.components.LocalHapticEnabled
-import java.util.Locale
+import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.components.rememberPlatformHapticClick
+import com.asahi.shiori.ui.components.rememberPlatformHapticTick
+import com.asahi.shiori.ui.strings.LocalShioriStrings
 
-internal fun formatLyricOffsetLabel(offsetMs: Int): String {
+fun formatLyricOffsetLabel(offsetMs: Int): String {
     return if (offsetMs > 0) "+$offsetMs ms" else "$offsetMs ms"
 }
 
 @Composable
-internal fun MoreMenuLyricOffsetContent(
+fun MoreMenuLyricOffsetContent(
     lyricTimeOffsetMs: Int,
     onAdjustLyricOffset: (Int) -> Unit,
     onResetLyricOffset: () -> Unit
 ) {
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val hapticClick = rememberPlatformHapticClick()
+    val hapticTick = rememberPlatformHapticTick()
+    val strings = LocalShioriStrings.current
 
     Column(
         modifier = Modifier
@@ -81,19 +77,19 @@ internal fun MoreMenuLyricOffsetContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OffsetStepChip(label = "-500", modifier = Modifier.weight(1f)) {
-                FlamingoHaptics.tick(view, hapticEnabled)
+                hapticTick()
                 onAdjustLyricOffset(-500)
             }
             OffsetStepChip(label = "-100", modifier = Modifier.weight(1f)) {
-                FlamingoHaptics.tick(view, hapticEnabled)
+                hapticTick()
                 onAdjustLyricOffset(-100)
             }
             OffsetStepChip(label = "+100", modifier = Modifier.weight(1f)) {
-                FlamingoHaptics.tick(view, hapticEnabled)
+                hapticTick()
                 onAdjustLyricOffset(100)
             }
             OffsetStepChip(label = "+500", modifier = Modifier.weight(1f)) {
-                FlamingoHaptics.tick(view, hapticEnabled)
+                hapticTick()
                 onAdjustLyricOffset(500)
             }
         }
@@ -110,14 +106,14 @@ internal fun MoreMenuLyricOffsetContent(
                         shape = RoundedCornerShape(9.dp)
                     )
                     .clickable {
-                        FlamingoHaptics.click(view, hapticEnabled)
+                        hapticClick()
                         onResetLyricOffset()
                     }
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = stringResource(id = R.string.action_reset),
+                    text = strings.actionReset,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color.White.copy(alpha = 0.92f)
@@ -159,14 +155,14 @@ private fun OffsetStepChip(
 }
 
 @Composable
-internal fun MoreMenuAddToPlaylistContent(
-    playlists: List<Playlist>,
+fun MoreMenuAddToPlaylistContent(
+    playlists: List<MediaPlaylist>,
     onAddToPlaylist: (Long) -> Unit,
+    onFeedbackMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val hapticClick = rememberPlatformHapticClick()
+    val strings = LocalShioriStrings.current
 
     if (playlists.isEmpty()) {
         Box(
@@ -176,7 +172,7 @@ internal fun MoreMenuAddToPlaylistContent(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = stringResource(id = R.string.nowplaying_more_no_playlist),
+                text = strings.nowPlayingMoreNoPlaylist,
                 fontSize = 13.5.sp,
                 color = Color.White.copy(alpha = 0.56f)
             )
@@ -192,16 +188,9 @@ internal fun MoreMenuAddToPlaylistContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            FlamingoHaptics.click(view, hapticEnabled)
+                            hapticClick()
                             onAddToPlaylist(playlist.id)
-                            Toast.makeText(
-                                context,
-                                context.getString(
-                                    R.string.nowplaying_more_added_to_playlist,
-                                    playlist.name
-                                ),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            onFeedbackMessage(strings.nowPlayingMoreAddedToPlaylistFormat(playlist.name))
                             onDismiss()
                         }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -228,12 +217,13 @@ internal fun MoreMenuAddToPlaylistContent(
 }
 
 @Composable
-internal fun MoreMenuTrackDetailsContent(
-    track: Track,
+fun MoreMenuTrackDetailsContent(
+    track: MediaTrack,
     tagDetails: TrackTagDetails?,
-    onCopy: (String, String) -> Unit
+    onCopy: (String, String) -> Unit,
+    onFeedbackMessage: (String) -> Unit
 ) {
-    val context = LocalContext.current
+    val strings = LocalShioriStrings.current
 
     val title = tagDetails?.title?.takeIf { it.isNotBlank() } ?: track.title
     val artist = tagDetails?.artist?.takeIf { it.isNotBlank() } ?: track.artist
@@ -244,12 +234,13 @@ internal fun MoreMenuTrackDetailsContent(
         ?: track.year?.takeIf { it > 0 }?.toString()
         ?: "-"
     val qualityStr = buildList {
-        tagDetails?.bitrateKbps?.let { add("$it kbps") }
-        tagDetails?.sampleRateHz?.let { sr ->
+        tagDetails?.bitrateKbps?.takeIf { it > 0 }?.let { add("$it kbps") }
+        tagDetails?.sampleRateHz?.takeIf { it > 0 }?.let { sr ->
             val khzText = if (sr % 1000 == 0) {
                 "${sr / 1000} kHz"
             } else {
-                String.format(Locale.US, "%.1f kHz", sr / 1000.0)
+                val tenths = (sr + 50) / 100
+                "${tenths / 10}.${tenths % 10} kHz"
             }
             add(khzText)
         }
@@ -265,7 +256,7 @@ internal fun MoreMenuTrackDetailsContent(
         if (year != "-") appendLine("Year: $year")
         append("URI: ${track.uri}")
     }
-    val copiedMsg = context.getString(R.string.nowplaying_more_copied)
+    val copiedMsg = strings.nowPlayingMoreCopied
 
     Column(
         modifier = Modifier
@@ -275,31 +266,16 @@ internal fun MoreMenuTrackDetailsContent(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
+        DetailRow(label = strings.trackDetailTitle, value = title)
+        DetailRow(label = strings.trackDetailArtist, value = artist)
+        DetailRow(label = strings.trackDetailAlbum, value = album)
+        DetailRow(label = strings.trackDetailDuration, value = durationStr)
         DetailRow(
-            label = stringResource(id = R.string.track_detail_title),
-            value = title
-        )
-        DetailRow(
-            label = stringResource(id = R.string.track_detail_artist),
-            value = artist
-        )
-        DetailRow(
-            label = stringResource(id = R.string.track_detail_album),
-            value = album
-        )
-        DetailRow(
-            label = stringResource(id = R.string.track_detail_duration),
-            value = durationStr
-        )
-        DetailRow(
-            label = stringResource(id = R.string.track_detail_format),
+            label = strings.trackDetailFormat,
             value = if (qualityStr.isNotEmpty()) "$mime ($qualityStr)" else mime
         )
         if (year != "-") {
-            DetailRow(
-                label = stringResource(id = R.string.track_detail_year),
-                value = year
-            )
+            DetailRow(label = strings.trackDetailYear, value = year)
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -309,25 +285,25 @@ internal fun MoreMenuTrackDetailsContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             CopyInfoButton(
-                text = stringResource(id = R.string.nowplaying_more_copy_brief),
+                text = strings.nowPlayingMoreCopyBrief,
                 modifier = Modifier.weight(1f)
             ) {
                 onCopy("track_brief", briefInfo)
-                Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
+                onFeedbackMessage(copiedMsg)
             }
             CopyInfoButton(
-                text = stringResource(id = R.string.nowplaying_more_copy_full),
+                text = strings.nowPlayingMoreCopyFull,
                 modifier = Modifier.weight(1f)
             ) {
                 onCopy("track_full", fullInfo)
-                Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
+                onFeedbackMessage(copiedMsg)
             }
         }
     }
 }
 
 @Composable
-internal fun GlassMenuActionRow(
+fun GlassMenuActionRow(
     title: String,
     icon: ImageVector,
     iconTint: Color = Color.White.copy(alpha = 0.84f),
@@ -348,7 +324,7 @@ internal fun GlassMenuActionRow(
 }
 
 @Composable
-internal fun GlassMenuRow(
+fun GlassMenuRow(
     title: String,
     trailing: @Composable () -> Unit,
     onClick: () -> Unit
@@ -374,7 +350,7 @@ internal fun GlassMenuRow(
 }
 
 @Composable
-internal fun MenuHairlineDivider() {
+fun MenuHairlineDivider() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -384,7 +360,7 @@ internal fun MenuHairlineDivider() {
 }
 
 @Composable
-internal fun MenuSectionDivider() {
+fun MenuSectionDivider() {
     Box(
         modifier = Modifier
             .fillMaxWidth()

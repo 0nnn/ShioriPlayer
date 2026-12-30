@@ -60,12 +60,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-enum class NowPlayingPage {
-    ALBUM,
-    LYRIC,
-    QUEUE
-}
-
 @Composable
 fun NowPlayingScreen(
     isVisible: Boolean,

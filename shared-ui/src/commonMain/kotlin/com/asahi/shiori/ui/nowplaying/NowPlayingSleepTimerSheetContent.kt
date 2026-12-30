@@ -33,36 +33,35 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.asahi.shiori.R
 import com.asahi.shiori.playback.SleepTimerPhase
 import com.asahi.shiori.playback.SleepTimerPresets
 import com.asahi.shiori.playback.SleepTimerState
-import com.asahi.shiori.ui.components.FlamingoHaptics
-import com.asahi.shiori.ui.components.LocalHapticEnabled
+import com.asahi.shiori.ui.components.rememberPlatformHapticClick
+import com.asahi.shiori.ui.components.rememberPlatformHapticTick
+import com.asahi.shiori.ui.strings.LocalShioriStrings
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Scheme-B portrait More-sheet subpage: horizontal knurled watch-crown ratchet wheel + 4 quick chips.
- * Minimal numeric copy with zero verbose prose.
+ * Single-source Scheme-B More-sheet Sleep Timer subpage shared across Android and Desktop:
+ * horizontal knurled watch-crown ratchet wheel + 4 quick chips.
  */
 @Composable
-internal fun MoreMenuSleepTimerContent(
+fun MoreMenuSleepTimerContent(
     sleepTimerState: SleepTimerState,
     onStartSleepTimer: (Int) -> Unit,
     onCancelSleepTimer: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val view = LocalView.current
+    val hapticClick = rememberPlatformHapticClick()
+    val hapticTick = rememberPlatformHapticTick()
+    val strings = LocalShioriStrings.current
     val density = LocalDensity.current
-    val hapticEnabled = LocalHapticEnabled.current
     val scope = rememberCoroutineScope()
 
     val presets = SleepTimerPresets.MINUTES
@@ -87,7 +86,7 @@ internal fun MoreMenuSleepTimerContent(
         }
     }
 
-    val waitEndLabel = stringResource(id = R.string.sleep_timer_wait_track_end_short)
+    val waitEndLabel = strings.sleepTimerWaitTrackEndShort
     val readoutText = when {
         userEditedDial || !sleepTimerState.isActive -> "${presets[selectedIdx]} min"
         sleepTimerState.phase == SleepTimerPhase.WAITING_TRACK_END -> waitEndLabel
@@ -134,14 +133,13 @@ internal fun MoreMenuSleepTimerContent(
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            // Natural crown drag: dragging left advances time, dragging right decreases
                             dragAccum = (dragAccum - dragAmount / pxPerStep)
                                 .coerceIn(0f, presets.lastIndex.toFloat())
                             scope.launch { visualIdxAnim.snapTo(dragAccum) }
                             val snapped = dragAccum.roundToInt().coerceIn(0, presets.lastIndex)
                             if (snapped != selectedIdx) {
                                 selectedIdx = snapped
-                                FlamingoHaptics.tick(view, hapticEnabled)
+                                hapticTick()
                             }
                         },
                         onDragEnd = {
@@ -171,7 +169,6 @@ internal fun MoreMenuSleepTimerContent(
                 val visualPos = visualIdxAnim.value
                 val norm = (visualPos / presets.lastIndex.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
 
-                // Top hairline tension progress bar
                 val barPad = 16.dp.toPx()
                 val barY = 14.dp.toPx()
                 val barW = (w - barPad * 2f).coerceAtLeast(1f)
@@ -190,7 +187,6 @@ internal fun MoreMenuSleepTimerContent(
                     cap = StrokeCap.Round
                 )
 
-                // Knurled crown ticks (4 subdivisions per step)
                 val subDiv = 4
                 val totalSub = presets.lastIndex * subDiv
                 val majorHalfH = 14.dp.toPx()
@@ -212,7 +208,6 @@ internal fun MoreMenuSleepTimerContent(
                     )
                 }
 
-                // Centered precision hairline needle
                 drawLine(
                     color = Color.White,
                     start = Offset(centerX, ticksCenterY - 19.dp.toPx()),
@@ -246,7 +241,7 @@ internal fun MoreMenuSleepTimerContent(
                             if (idx >= 0) {
                                 selectedIdx = idx
                                 userEditedDial = true
-                                FlamingoHaptics.tick(view, hapticEnabled)
+                                hapticTick()
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -282,14 +277,14 @@ internal fun MoreMenuSleepTimerContent(
                             shape = RoundedCornerShape(9.dp)
                         )
                         .clickable {
-                            FlamingoHaptics.click(view, hapticEnabled)
+                            hapticClick()
                             onCancelSleepTimer()
                             onDismiss()
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = stringResource(id = R.string.sleep_timer_cancel_short),
+                        text = strings.sleepTimerCancelShort,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White.copy(alpha = 0.86f)
@@ -304,20 +299,18 @@ internal fun MoreMenuSleepTimerContent(
                     .clip(RoundedCornerShape(9.dp))
                     .background(Color.White.copy(alpha = 0.90f))
                     .clickable {
-                        FlamingoHaptics.click(view, hapticEnabled)
+                        hapticClick()
                         onStartSleepTimer(presets[selectedIdx])
                         onDismiss()
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = stringResource(
-                        id = if (sleepTimerState.isActive) {
-                            R.string.sleep_timer_update_short
-                        } else {
-                            R.string.sleep_timer_start_short
-                        }
-                    ),
+                    text = if (sleepTimerState.isActive) {
+                        strings.sleepTimerUpdateShort
+                    } else {
+                        strings.sleepTimerStartShort
+                    },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF17171E)

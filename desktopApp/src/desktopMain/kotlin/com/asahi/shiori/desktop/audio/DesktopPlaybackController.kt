@@ -3,24 +3,38 @@ package com.asahi.shiori.desktop.audio
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
+import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.MediaTrack
+import com.asahi.shiori.domain.model.TrackTagDetails
 import com.asahi.shiori.domain.port.PlaybackPort
+import com.asahi.shiori.lyrics.ai.AiApiConfig
+import com.asahi.shiori.lyrics.ai.AiParsedTranslateResult
+import com.asahi.shiori.lyrics.ai.AiTranslationCache
+import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.model.ParsedLyrics
+import com.asahi.shiori.lyrics.parser.RedundantRubyCleaner
+import com.asahi.shiori.lyrics.ruby.RubyDictRepository
 import com.asahi.shiori.playback.ListeningHistoryTracker
 import com.asahi.shiori.playback.RepeatMode
 import com.asahi.shiori.playback.SharedPlaybackState
+import com.asahi.shiori.playback.SleepTimerManager
+import com.asahi.shiori.playback.SleepTimerState
 import com.asahi.shiori.playback.findActiveLyricIndex
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
  * Full Desktop [PlaybackPort] bridging [DesktopAudioEngine], [DesktopAudioScanner] lyrics,
+ * shared [RubyDictRepository], [AiTranslationService]/[AiTranslationCache], [SleepTimerManager],
  * [ListeningHistoryTracker], ReplayGain, and persisted volume settings.
  */
 class DesktopPlaybackController(
@@ -28,10 +42,20 @@ class DesktopPlaybackController(
     private val scanner: DesktopAudioScanner,
     private val libraryRepository: DesktopLibraryRepository,
     private val settingsStore: DesktopSettingsStore,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val rubyDictRepository: RubyDictRepository? = null,
+    private val aiTranslationService: AiTranslationService? = null,
+    private val aiTranslationCache: AiTranslationCache? = null,
+    private val sleepTimerManager: SleepTimerManager? = null
 ) : PlaybackPort, AutoCloseable {
 
     private val historyTracker = ListeningHistoryTracker()
+    private val fallbackSleepTimerState = MutableStateFlow(SleepTimerState())
+
+    private var lyricsLoadJob: Job? = null
+    private var rubyOverlayJob: Job? = null
+    private var autoTranslateJob: Job? = null
+    private val autoTranslateAttemptedKeys = LinkedHashSet<String>()
 
     private val _state = MutableStateFlow(
         SharedPlaybackState(
@@ -44,6 +68,9 @@ class DesktopPlaybackController(
     private val _positionMs = MutableStateFlow(0L)
     override val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
+    override val sleepTimerState: StateFlow<SleepTimerState>
+        get() = sleepTimerManager?.state ?: fallbackSleepTimerState
+
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
@@ -51,6 +78,13 @@ class DesktopPlaybackController(
 
     init {
         applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
+        sleepTimerManager?.attachPlaybackHooks(
+            isTrackPlaying = { _state.value.isPlaying },
+            onShutdown = {
+                pause()
+                engine.stop()
+            }
+        )
         scope.launch {
             settingsStore.settings.collect {
                 applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
@@ -113,7 +147,6 @@ class DesktopPlaybackController(
         historyTracker.startLoop(System.currentTimeMillis())
         engine.resume()
         _state.update { it.copy(isPlaying = true) }
-        // If track had finished and was stopped at the end, restart from 0
         if (_positionMs.value >= current.durationMs && current.durationMs > 0L) {
             startTrackAt(
                 track = track,
@@ -140,7 +173,6 @@ class DesktopPlaybackController(
         if (current.isPlaying) {
             launchAudioStream(track, targetMs)
         } else {
-            // Re-open stream from seek position and immediately pause so resume picks up there
             launchAudioStream(track, targetMs)
             engine.pause()
         }
@@ -278,7 +310,32 @@ class DesktopPlaybackController(
         }
     }
 
+    override fun startSleepTimer(minutes: Int) {
+        sleepTimerManager?.start(minutes)
+    }
+
+    override fun cancelSleepTimer() {
+        sleepTimerManager?.cancel()
+    }
+
+    override suspend fun loadTrackTagDetails(track: MediaTrack): TrackTagDetails = withContext(Dispatchers.IO) {
+        val quality = libraryRepository.qualityFor(track.uri)
+        TrackTagDetails(
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            year = track.year?.takeIf { it > 0 }?.toString(),
+            genre = track.genre,
+            bitrateKbps = quality.bitrateKbps.takeIf { it > 0 },
+            sampleRateHz = quality.sampleRateHz.takeIf { it > 0 }
+        )
+    }
+
     override fun close() {
+        lyricsLoadJob?.cancel()
+        rubyOverlayJob?.cancel()
+        autoTranslateJob?.cancel()
+        sleepTimerManager?.detachPlaybackHooks()
         engine.close()
     }
 
@@ -293,6 +350,10 @@ class DesktopPlaybackController(
         _positionMs.value = startMs
         historyTracker.reset(track.uri, System.currentTimeMillis())
         applyEffectiveGain(track, _state.value.volume)
+
+        lyricsLoadJob?.cancel()
+        rubyOverlayJob?.cancel()
+        autoTranslateJob?.cancel()
 
         _state.update { prev ->
             prev.copy(
@@ -310,14 +371,149 @@ class DesktopPlaybackController(
 
         launchAudioStream(track, startMs)
 
-        // Load sidecar / embedded lyrics off the UI thread
-        scope.launch(Dispatchers.IO) {
-            val loaded = scanner.loadLyrics(track, settingsStore.settings.value)
-            if (_state.value.currentTrack?.uri == track.uri) {
-                val activeIdx = findActiveLyricIndex(loaded.lines, _positionMs.value)
-                _state.update { it.copy(lyrics = loaded, activeLyricIndex = activeIdx) }
+        // Load sidecar/embedded lyrics, then apply shared RubyDict overlay & AI translation cache/API
+        lyricsLoadJob = scope.launch(Dispatchers.IO) {
+            val settings = settingsStore.settings.value
+            val loaded = scanner.loadLyrics(track, settings)
+            if (loaded.isEmpty) return@launch
+
+            val fingerprint = AiTranslationService.computeLyricsFingerprint(loaded)
+            val cachedTranslations = if (settings.aiAutoTranslateEnabled) {
+                aiTranslationCache?.get(track.uri, settings.aiTargetLanguage, fingerprint)
+            } else {
+                null
+            }
+            val initialLyrics = if (!cachedTranslations.isNullOrEmpty()) {
+                mergeTranslations(loaded, cachedTranslations)
+            } else {
+                loaded
+            }
+
+            publishLyricsIfCurrent(track.uri, initialLyrics)
+
+            if (rubyDictRepository != null && settings.onlineRubyDictEnabled) {
+                launchRubyDictOverlay(track, loaded, settings)
+            }
+
+            if (aiTranslationService != null &&
+                settings.aiAutoTranslateEnabled &&
+                settings.aiApiKey.isNotBlank() &&
+                cachedTranslations == null
+            ) {
+                launchAutoTranslate(track, loaded, fingerprint, settings)
             }
         }
+    }
+
+    private fun launchRubyDictOverlay(
+        track: MediaTrack,
+        baseLyrics: ParsedLyrics,
+        settings: AppSettings
+    ) {
+        val repo = rubyDictRepository ?: return
+        rubyOverlayJob?.cancel()
+        rubyOverlayJob = scope.launch(Dispatchers.IO) {
+            val overlaid = repo.resolveOverlay(
+                track = track,
+                lyrics = baseLyrics,
+                settings = settings
+            ) ?: return@launch
+            val cleaned = if (settings.lyricCleanRedundantRuby) {
+                RedundantRubyCleaner.clean(overlaid)
+            } else {
+                overlaid
+            }
+            if (_state.value.currentTrack?.uri != track.uri) return@launch
+            val current = _state.value.lyrics
+            val merged = if (!current.isEmpty && current.lines.size == cleaned.lines.size) {
+                ParsedLyrics.fromLines(
+                    cleaned.lines.mapIndexed { idx, newLine ->
+                        val tr = current.lines[idx].translation
+                        if (!tr.isNullOrBlank() && newLine.translation.isNullOrBlank()) {
+                            newLine.copy(translation = tr)
+                        } else {
+                            newLine
+                        }
+                    }
+                )
+            } else {
+                cleaned
+            }
+            publishLyricsIfCurrent(track.uri, merged)
+        }
+    }
+
+    private fun launchAutoTranslate(
+        track: MediaTrack,
+        baseLyrics: ParsedLyrics,
+        lyricsFingerprint: String,
+        settings: AppSettings
+    ) {
+        val service = aiTranslationService ?: return
+        val attemptKey = "${track.uri}|${settings.aiTargetLanguage.name}|${settings.aiModel}|$lyricsFingerprint"
+        if (!autoTranslateAttemptedKeys.add(attemptKey)) return
+
+        autoTranslateJob?.cancel()
+        autoTranslateJob = scope.launch(Dispatchers.IO) {
+            try {
+                val result = service.translateParsedLyrics(
+                    parsedLyrics = baseLyrics,
+                    trackTitle = track.title,
+                    trackArtist = track.artist,
+                    config = AiApiConfig(
+                        baseUrl = settings.aiApiBaseUrl,
+                        apiKey = settings.aiApiKey,
+                        model = settings.aiModel
+                    ),
+                    targetLanguage = settings.aiTargetLanguage
+                )
+                if (result is AiParsedTranslateResult.Success) {
+                    aiTranslationCache?.put(
+                        trackUri = track.uri,
+                        targetLanguage = settings.aiTargetLanguage,
+                        fingerprint = lyricsFingerprint,
+                        translationsByIndex = result.translationsByIndex
+                    )
+                    if (result.translationCount > 0 && _state.value.currentTrack?.uri == track.uri) {
+                        val current = _state.value.lyrics
+                        val merged = if (!current.isEmpty && current.lines.size == result.updatedLyrics.lines.size) {
+                            ParsedLyrics.fromLines(
+                                current.lines.mapIndexed { idx, curLine ->
+                                    val tr = result.updatedLyrics.lines[idx].translation
+                                    if (!tr.isNullOrBlank()) curLine.copy(translation = tr) else curLine
+                                }
+                            )
+                        } else {
+                            result.updatedLyrics
+                        }
+                        publishLyricsIfCurrent(track.uri, merged)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                autoTranslateAttemptedKeys.remove(attemptKey)
+                throw ce
+            }
+        }
+    }
+
+    private fun mergeTranslations(base: ParsedLyrics, translations: Map<Int, String>): ParsedLyrics {
+        return ParsedLyrics.fromLines(
+            base.lines.mapIndexed { idx, line ->
+                val tr = translations[idx]
+                if (!tr.isNullOrBlank() && line.translation.isNullOrBlank()) {
+                    line.copy(translation = tr)
+                } else {
+                    line
+                }
+            }
+        )
+    }
+
+    private fun publishLyricsIfCurrent(trackUri: String, lyrics: ParsedLyrics) {
+        if (_state.value.currentTrack?.uri != trackUri) return
+        val offsetMs = settingsStore.settings.value.effectiveLyricOffsetMs(trackUri)
+        val activeIdx = findActiveLyricIndex(lyrics.lines, _positionMs.value + offsetMs)
+        _state.update { it.copy(lyrics = lyrics, activeLyricIndex = activeIdx) }
     }
 
     private fun launchAudioStream(track: MediaTrack, startMs: Long) {
@@ -361,6 +557,9 @@ class DesktopPlaybackController(
     }
 
     private fun handleTrackCompleted() {
+        if (sleepTimerManager?.onTrackNaturallyEnded() == true) {
+            return
+        }
         val current = _state.value
         val track = current.currentTrack ?: return
         when (current.repeatMode) {

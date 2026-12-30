@@ -1,18 +1,19 @@
 package com.asahi.shiori.ui.nowplaying
 
-import com.asahi.shiori.playback.SleepTimerPresets
 import com.asahi.shiori.playback.SleepTimerPhase
+import com.asahi.shiori.playback.SleepTimerPresets
 import com.asahi.shiori.playback.SleepTimerState
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal data class SleepTimerRulerSelection(
+data class SleepTimerRulerSelection(
     val inCancelZone: Boolean,
     val presetIndex: Int,
     val minutes: Int?,
     val normalizedFraction: Float
 )
 
-internal object SleepTimerMath {
+object SleepTimerMath {
 
     /**
      * Maps horizontal pointer coordinate [fingerX] on the Scheme-B landscape tension ruler
@@ -57,7 +58,7 @@ internal object SleepTimerMath {
         var bestIdx = 0
         var bestDiff = Int.MAX_VALUE
         for (i in presets.indices) {
-            val diff = kotlin.math.abs(presets[i] - minutes)
+            val diff = abs(presets[i] - minutes)
             if (diff < bestDiff) {
                 bestDiff = diff
                 bestIdx = i
@@ -72,10 +73,12 @@ internal object SleepTimerMath {
         val hours = totalSec / 3600L
         val mins = (totalSec % 3600L) / 60L
         val secs = totalSec % 60L
+        val minStr = if (mins < 10L) "0$mins" else "$mins"
+        val secStr = if (secs < 10L) "0$secs" else "$secs"
         return if (hours > 0L) {
-            String.format("%d:%02d:%02d", hours, mins, secs)
+            "$hours:$minStr:$secStr"
         } else {
-            String.format("%02d:%02d", mins, secs)
+            "$minStr:$secStr"
         }
     }
 

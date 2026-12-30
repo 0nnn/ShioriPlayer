@@ -6,7 +6,10 @@ import com.asahi.shiori.domain.model.MediaAlbum
 import com.asahi.shiori.domain.model.MediaArtist
 import com.asahi.shiori.domain.model.MediaPlaylist
 import com.asahi.shiori.domain.model.MediaTrack
+import com.asahi.shiori.domain.model.TrackTagDetails
 import com.asahi.shiori.playback.SharedPlaybackState
+import com.asahi.shiori.playback.SleepTimerState
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -16,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 interface PlaybackPort {
     val state: StateFlow<SharedPlaybackState>
     val positionMs: StateFlow<Long>
+    val sleepTimerState: StateFlow<SleepTimerState>
+        get() = DefaultSleepTimerState
 
     fun playTrack(track: MediaTrack, queue: List<MediaTrack> = listOf(track))
     fun playQueueShuffled(queue: List<MediaTrack>)
@@ -32,6 +37,13 @@ interface PlaybackPort {
     fun enqueueNext(track: MediaTrack) {}
     fun addToQueue(track: MediaTrack) {}
     fun removeFromQueue(index: Int) {}
+    fun startSleepTimer(minutes: Int) {}
+    fun cancelSleepTimer() {}
+    suspend fun loadTrackTagDetails(track: MediaTrack): TrackTagDetails? = null
+
+    companion object {
+        private val DefaultSleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
+    }
 }
 
 /**

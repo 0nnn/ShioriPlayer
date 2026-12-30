@@ -1,10 +1,13 @@
 package com.asahi.shiori.desktop.data
 
+import com.asahi.shiori.domain.model.AiTargetLanguage
 import com.asahi.shiori.domain.model.AppSettings
+import com.asahi.shiori.domain.model.LyricWeight
 import com.asahi.shiori.domain.model.ReplayGainMode
 import com.asahi.shiori.domain.model.SongSortOrder
 import com.asahi.shiori.domain.model.ThemeMode
 import com.asahi.shiori.domain.port.SettingsPort
+import com.asahi.shiori.lyrics.ruby.DEFAULT_RUBY_DICT_REPO_URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,18 +38,30 @@ data class DesktopPersistedConfig(
     val songSortOrder: String = SongSortOrder.TITLE.name,
     val sortDescending: Boolean = false,
     val listenHistoryEnabled: Boolean = true,
+    val nowPlayingShowVolumeBar: Boolean = true,
     val nowPlayingTranslation: Boolean = true,
+    val lyricFontSizeSp: Float = 30.5f,
+    val lyricWeight: String = LyricWeight.EXTRA_BOLD.name,
+    val lyricLineBalance: Boolean = false,
     val lyricBlurEffect: Boolean = true,
     val lyricFuriganaEnabled: Boolean = true,
     val lyricCleanRedundantRuby: Boolean = true,
+    val onlineRubyDictEnabled: Boolean = true,
+    val rubyDictRepoUrl: String = DEFAULT_RUBY_DICT_REPO_URL,
+    val rubyDictApiUrl: String = "",
     val embeddedLyricsFirst: Boolean = true,
     val lyricFilterCredits: Boolean = false,
-    val landscapeVerticalCjkEnabled: Boolean = false,
+    val landscapeVerticalCjkEnabled: Boolean = true,
     val trackLyricOffsets: Map<String, Int> = emptyMap(),
     val replayGainMode: String = ReplayGainMode.OFF.name,
     val replayGainPreampDb: Float = 0f,
     val replayGainFallbackGainDb: Float = 0f,
     val replayGainPreventClipping: Boolean = true,
+    val aiAutoTranslateEnabled: Boolean = false,
+    val aiApiBaseUrl: String = "https://api.openai.com/v1",
+    val aiApiKey: String = "",
+    val aiModel: String = "gpt-4o-mini",
+    val aiTargetLanguage: String = AiTargetLanguage.ZH_CN.name,
     val volume: Float = 0.85f,
     val recentTrackUris: List<String> = emptyList(),
     val favoriteTrackUris: List<String> = emptyList(),
@@ -93,10 +108,17 @@ class DesktopSettingsStore(
                 songSortOrder = updated.songSortOrder.name,
                 sortDescending = updated.sortDescending,
                 listenHistoryEnabled = updated.listenHistoryEnabled,
+                nowPlayingShowVolumeBar = updated.nowPlayingShowVolumeBar,
                 nowPlayingTranslation = updated.nowPlayingTranslation,
+                lyricFontSizeSp = updated.lyricFontSizeSp,
+                lyricWeight = updated.lyricWeight.name,
+                lyricLineBalance = updated.lyricLineBalance,
                 lyricBlurEffect = updated.lyricBlurEffect,
                 lyricFuriganaEnabled = updated.lyricFuriganaEnabled,
                 lyricCleanRedundantRuby = updated.lyricCleanRedundantRuby,
+                onlineRubyDictEnabled = updated.onlineRubyDictEnabled,
+                rubyDictRepoUrl = updated.rubyDictRepoUrl,
+                rubyDictApiUrl = updated.rubyDictApiUrl,
                 embeddedLyricsFirst = updated.embeddedLyricsFirst,
                 lyricFilterCredits = updated.lyricFilterCredits,
                 landscapeVerticalCjkEnabled = updated.landscapeVerticalCjkEnabled,
@@ -104,7 +126,12 @@ class DesktopSettingsStore(
                 replayGainMode = updated.replayGainMode.name,
                 replayGainPreampDb = updated.replayGainPreampDb,
                 replayGainFallbackGainDb = updated.replayGainFallbackGainDb,
-                replayGainPreventClipping = updated.replayGainPreventClipping
+                replayGainPreventClipping = updated.replayGainPreventClipping,
+                aiAutoTranslateEnabled = updated.aiAutoTranslateEnabled,
+                aiApiBaseUrl = updated.aiApiBaseUrl,
+                aiApiKey = updated.aiApiKey,
+                aiModel = updated.aiModel,
+                aiTargetLanguage = updated.aiTargetLanguage.name
             )
         }
     }
@@ -136,10 +163,17 @@ class DesktopSettingsStore(
         songSortOrder = SongSortOrder.fromStored(songSortOrder),
         sortDescending = sortDescending,
         listenHistoryEnabled = listenHistoryEnabled,
+        nowPlayingShowVolumeBar = nowPlayingShowVolumeBar,
         nowPlayingTranslation = nowPlayingTranslation,
+        lyricFontSizeSp = lyricFontSizeSp,
+        lyricWeight = LyricWeight.fromStored(lyricWeight),
+        lyricLineBalance = lyricLineBalance,
         lyricBlurEffect = lyricBlurEffect,
         lyricFuriganaEnabled = lyricFuriganaEnabled,
         lyricCleanRedundantRuby = lyricCleanRedundantRuby,
+        onlineRubyDictEnabled = onlineRubyDictEnabled,
+        rubyDictRepoUrl = rubyDictRepoUrl,
+        rubyDictApiUrl = rubyDictApiUrl,
         embeddedLyricsFirst = embeddedLyricsFirst,
         lyricFilterCredits = lyricFilterCredits,
         landscapeVerticalCjkEnabled = landscapeVerticalCjkEnabled,
@@ -147,6 +181,11 @@ class DesktopSettingsStore(
         replayGainMode = ReplayGainMode.fromStored(replayGainMode),
         replayGainPreampDb = replayGainPreampDb,
         replayGainFallbackGainDb = replayGainFallbackGainDb,
-        replayGainPreventClipping = replayGainPreventClipping
+        replayGainPreventClipping = replayGainPreventClipping,
+        aiAutoTranslateEnabled = aiAutoTranslateEnabled,
+        aiApiBaseUrl = aiApiBaseUrl,
+        aiApiKey = aiApiKey,
+        aiModel = aiModel,
+        aiTargetLanguage = AiTargetLanguage.fromStored(aiTargetLanguage)
     )
 }

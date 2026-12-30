@@ -53,6 +53,12 @@ object DesktopAppPaths {
     val libraryIndexFile: File
         get() = File(cacheDir, "library_index.json")
 
+    val rubyDictCacheDir: File
+        get() = File(cacheDir, "ruby_dict").also { it.mkdirs() }
+
+    val aiTranslationCacheDir: File
+        get() = File(cacheDir, "ai_translations").also { it.mkdirs() }
+
     fun defaultMusicFolders(): List<String> {
         val candidates = listOf(
             File(userHome, "Music"),
