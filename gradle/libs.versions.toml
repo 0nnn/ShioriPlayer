@@ -24,6 +24,7 @@ lyricon = "0.1.70"
 taglib = "1.0.5"
 jaudiotagger = "3.0.1"
 tinypinyin = "2.0.2"
+jna = "5.17.0"
 junit = "4.13.2"
 androidxJunit = "1.2.1"
 espressoCore = "3.6.1"
@@ -85,6 +86,7 @@ lyricon-provider = { group = "io.github.proify.lyricon", name = "provider", vers
 taglib = { group = "io.github.kyant0", name = "taglib", version.ref = "taglib" }
 jaudiotagger = { group = "net.jthink", name = "jaudiotagger", version.ref = "jaudiotagger" }
 tinypinyin = { group = "com.github.promeg", name = "tinypinyin", version.ref = "tinypinyin" }
+jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 
 # Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }

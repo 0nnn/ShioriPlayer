@@ -25,6 +25,7 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.kotlinx.serialization.json)
                 implementation(libs.jaudiotagger)
+                implementation(libs.jna)
             }
         }
         val desktopTest by getting {

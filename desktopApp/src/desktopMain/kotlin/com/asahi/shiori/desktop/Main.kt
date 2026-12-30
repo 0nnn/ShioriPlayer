@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,9 +61,7 @@ import com.asahi.shiori.desktop.data.DesktopAppPaths
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
-import com.asahi.shiori.desktop.ui.DesktopTitleBar
-import com.asahi.shiori.desktop.ui.DesktopWindowController
-import com.asahi.shiori.desktop.ui.DesktopWindowResizeHandles
+import com.asahi.shiori.desktop.ui.DesktopFullscreenController
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.ReplayGainMode
 import com.asahi.shiori.domain.model.ThemeMode
@@ -98,8 +97,6 @@ import java.awt.dnd.DnDConstants
 import java.awt.dnd.DropTarget
 import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
-import java.awt.event.ComponentAdapter
-import java.awt.event.ComponentEvent
 import java.io.File
 import java.net.URI
 import javax.swing.JFileChooser
@@ -159,24 +156,24 @@ fun main() = application {
         size = DpSize(1260.dp, 840.dp),
         position = WindowPosition(Alignment.Center)
     )
-    val windowController = remember { DesktopWindowController() }
+    val fullscreenController = remember { DesktopFullscreenController() }
     var hostWindow by remember { mutableStateOf<java.awt.Window?>(null) }
+    var currentUseDark by remember { mutableStateOf(true) }
 
     Window(
         onCloseRequest = closeApp,
         state = windowState,
         title = "Shiori",
         icon = windowIcon,
-        undecorated = true,
         onKeyEvent = { event ->
             if (event.type != KeyEventType.KeyDown) return@Window false
             when (event.key) {
                 Key.F11 -> {
-                    hostWindow?.let { windowController.toggleFullscreen(it) }
+                    hostWindow?.let { fullscreenController.toggleFullscreen(it, currentUseDark) }
                     true
                 }
-                Key.Escape -> if (windowController.isFullscreen) {
-                    hostWindow?.let { windowController.toggleFullscreen(it) }
+                Key.Escape -> if (fullscreenController.isFullscreen) {
+                    hostWindow?.let { fullscreenController.toggleFullscreen(it, currentUseDark) }
                     true
                 } else {
                     false
@@ -186,19 +183,24 @@ fun main() = application {
         }
     ) {
         val appSettings by settingsStore.settings.collectAsState()
+        val systemDark = isSystemInDarkTheme()
+        val useDark = when (appSettings.themeMode) {
+            ThemeMode.AUTO -> systemDark
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+        }
         SideEffect {
             hostWindow = window
+            currentUseDark = useDark
+        }
+        LaunchedEffect(window, useDark, fullscreenController.isFullscreen) {
+            if (!fullscreenController.isFullscreen) {
+                fullscreenController.applyTitleBarTheme(window, useDark)
+            }
         }
         window.minimumSize = Dimension(680, 540)
 
         DisposableEffect(window) {
-            val moveListener = object : ComponentAdapter() {
-                override fun componentMoved(e: ComponentEvent?) {
-                    windowController.onUserDraggedWindow(window)
-                }
-            }
-            window.addComponentListener(moveListener)
-
             val dropTarget = DropTarget(
                 window.contentPane,
                 DnDConstants.ACTION_COPY,
@@ -247,44 +249,18 @@ fun main() = application {
                 true
             )
             onDispose {
-                window.removeComponentListener(moveListener)
                 dropTarget.isActive = false
                 window.contentPane.dropTarget = null
             }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (!windowController.isFullscreen) {
-                    FlamingoTheme(themeMode = appSettings.themeMode) {
-                        DesktopTitleBar(
-                            isMaximized = windowController.isMaximized,
-                            onMinimize = { windowController.minimize(window) },
-                            onToggleMaximize = { windowController.toggleMaximize(window) },
-                            onClose = closeApp
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    ShioriDesktopApp(
-                        settingsStore = settingsStore,
-                        libraryRepo = libraryRepo,
-                        playbackController = playbackController,
-                        isFullscreen = windowController.isFullscreen,
-                        onToggleFullscreen = { windowController.toggleFullscreen(window) }
-                    )
-                }
-            }
-
-            DesktopWindowResizeHandles(
-                window = window,
-                enabled = !windowController.isFullscreen && !windowController.isMaximized
-            )
-        }
+        ShioriDesktopApp(
+            settingsStore = settingsStore,
+            libraryRepo = libraryRepo,
+            playbackController = playbackController,
+            isFullscreen = fullscreenController.isFullscreen,
+            onToggleFullscreen = { fullscreenController.toggleFullscreen(window, useDark) }
+        )
     }
 }
 
