@@ -26,6 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -128,6 +130,16 @@ data class ShioriShellLabels(
     }
 }
 
+internal enum class WorkspaceNavigation { MENU, SHORT_RAIL, RAIL, SIDEBAR }
+
+internal fun ShioriWindowMetrics.workspaceNavigation(): WorkspaceNavigation = when {
+    useTabletSidebar -> WorkspaceNavigation.SIDEBAR
+    // Five 44 dp targets, four 8 dp gaps, 36 dp padding and clearance for the player.
+    !useCompactRail || heightDp < 384.dp -> WorkspaceNavigation.MENU
+    heightDp < 570.dp -> WorkspaceNavigation.SHORT_RAIL
+    else -> WorkspaceNavigation.RAIL
+}
+
 private val CompactRailWidthDp = 72.dp
 
 /**
@@ -159,24 +171,13 @@ fun ShioriAdaptiveShell(
             val windowMetrics = remember(maxWidth, maxHeight) {
                 ShioriWindowMetrics(widthDp = maxWidth, heightDp = maxHeight)
             }
-            val useSidebar = windowMetrics.useTabletSidebar
-            val useRail = !useSidebar && windowMetrics.widthDp >= 560.dp
-            val fullSidebarWidth = remember(windowMetrics.widthDp, windowMetrics.heightDp) {
-                computeAdaptiveSidebarWidth(windowMetrics.widthDp, windowMetrics.heightDp)
+            val navigation = windowMetrics.workspaceNavigation()
+            val sideInset = when (navigation) {
+                WorkspaceNavigation.SIDEBAR -> computeAdaptiveSidebarWidth(maxWidth, maxHeight)
+                WorkspaceNavigation.RAIL, WorkspaceNavigation.SHORT_RAIL -> CompactRailWidthDp
+                WorkspaceNavigation.MENU -> 0.dp
             }
-            val stablePaneWidthDp = remember(
-                windowMetrics.widthDp,
-                useSidebar,
-                useRail,
-                fullSidebarWidth
-            ) {
-                val sideInset = when {
-                    useSidebar -> fullSidebarWidth
-                    useRail -> CompactRailWidthDp
-                    else -> 0.dp
-                }
-                (windowMetrics.widthDp - sideInset).coerceAtLeast(320.dp)
-            }
+            val stablePaneWidthDp = (maxWidth - sideInset).coerceAtLeast(320.dp)
 
             CompositionLocalProvider(
                 LocalWindowMetrics provides windowMetrics,
@@ -184,13 +185,13 @@ fun ShioriAdaptiveShell(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        if (useSidebar) {
+                        if (navigation == WorkspaceNavigation.SIDEBAR) {
                             ShioriSharedSidebar(
                                 selected = selectedDestination,
                                 onSelect = onSelectDestination,
                                 labels = effectiveLabels,
                                 footer = sidebarFooter,
-                                modifier = Modifier.width(fullSidebarWidth)
+                                modifier = Modifier.width(sideInset)
                             )
                             Box(
                                 modifier = Modifier
@@ -198,8 +199,9 @@ fun ShioriAdaptiveShell(
                                     .fillMaxHeight()
                                     .background(colors.divider)
                             )
-                        } else if (useRail) {
+                        } else if (navigation != WorkspaceNavigation.MENU) {
                             ShioriCompactRail(
+                                short = navigation == WorkspaceNavigation.SHORT_RAIL,
                                 selected = selectedDestination,
                                 onSelect = onSelectDestination,
                                 labels = effectiveLabels
@@ -212,13 +214,16 @@ fun ShioriAdaptiveShell(
                             )
                         }
 
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .background(paneBackground)
                         ) {
-                            content()
+                            if (navigation == WorkspaceNavigation.MENU) {
+                                CompactHeader(selectedDestination, onSelectDestination, effectiveLabels)
+                            }
+                            Box(Modifier.weight(1f).fillMaxWidth(), content = content)
                         }
                     }
 
@@ -233,11 +238,82 @@ fun ShioriAdaptiveShell(
     }
 }
 
-private data class SidebarEntry(
-    val dest: ShioriNavDestination,
-    val label: String,
-    val icon: ImageVector
-)
+private val ShioriNavDestination.icon: ImageVector
+    get() = when (this) {
+        ShioriNavDestination.HOME -> ShioriIcons.ShioriMark
+        ShioriNavDestination.ALL_SONGS -> ShioriIcons.MusicNote
+        ShioriNavDestination.ALBUMS -> ShioriIcons.Album
+        ShioriNavDestination.ARTISTS -> ShioriIcons.Person
+        ShioriNavDestination.PLAYLISTS -> ShioriIcons.PlaylistPlay
+        ShioriNavDestination.FAVORITES -> ShioriIcons.Favorite
+        ShioriNavDestination.RECENTLY_PLAYED -> ShioriIcons.History
+        ShioriNavDestination.SETTINGS -> ShioriIcons.Settings
+    }
+
+@Composable
+private fun CompactHeader(
+    selected: ShioriNavDestination,
+    onSelect: (ShioriNavDestination) -> Unit,
+    labels: ShioriShellLabels
+) {
+    val colors = FlamingoTheme.colors
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.weight(1f)) {
+            DestinationMenu(selected, onSelect, labels) { open ->
+                Row(
+                    Modifier.height(48.dp).clickable(onClick = open).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(selected.icon, null, Modifier.size(20.dp), tint = colors.primary)
+                    Text(labels.titleFor(selected), Modifier.weight(1f, fill = false),
+                        color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(ShioriIcons.ExpandMore, null, Modifier.size(18.dp), tint = colors.textSecondary)
+                }
+            }
+        }
+        Box(
+            Modifier.size(48.dp).clickable { onSelect(ShioriNavDestination.SETTINGS) },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(ShioriIcons.Settings, labels.settings, Modifier.size(21.dp), tint = colors.primary)
+        }
+    }
+}
+
+@Composable
+private fun DestinationMenu(
+    selected: ShioriNavDestination,
+    onSelect: (ShioriNavDestination) -> Unit,
+    labels: ShioriShellLabels,
+    trigger: @Composable (open: () -> Unit) -> Unit
+) {
+    val colors = FlamingoTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        trigger { expanded = true }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.cardBackground
+        ) {
+            ShioriNavDestination.entries.forEach { destination ->
+                val tint = if (selected == destination) colors.primary else colors.onBackground
+                DropdownMenuItem(
+                    text = { Text(labels.titleFor(destination), color = tint) },
+                    leadingIcon = { Icon(destination.icon, null, Modifier.size(20.dp), tint = tint) },
+                    onClick = {
+                        expanded = false
+                        onSelect(destination)
+                    }
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun ShioriSharedSidebar(
@@ -255,19 +331,11 @@ private fun ShioriSharedSidebar(
     val itemOffsets = remember { mutableStateMapOf<ShioriNavDestination, Float>() }
 
     val trimmed = filterQuery.trim()
-    val libraryEntries = remember(labels) {
-        listOf(
-            SidebarEntry(ShioriNavDestination.ALL_SONGS, labels.allSongs, ShioriIcons.MusicNote),
-            SidebarEntry(ShioriNavDestination.ALBUMS, labels.albums, ShioriIcons.Album),
-            SidebarEntry(ShioriNavDestination.ARTISTS, labels.artists, ShioriIcons.Person),
-            SidebarEntry(ShioriNavDestination.PLAYLISTS, labels.playlists, ShioriIcons.PlaylistPlay),
-            SidebarEntry(ShioriNavDestination.FAVORITES, labels.favorites, ShioriIcons.Favorite),
-            SidebarEntry(ShioriNavDestination.RECENTLY_PLAYED, labels.recentlyPlayed, ShioriIcons.History)
-        )
-    }
-    val visibleLibraryEntries = remember(libraryEntries, trimmed) {
-        if (trimmed.isEmpty()) libraryEntries
-        else libraryEntries.filter { it.label.contains(trimmed, ignoreCase = true) }
+    val visibleLibraryEntries = remember(labels, trimmed) {
+        ShioriNavDestination.entries.filter {
+            it != ShioriNavDestination.HOME && it != ShioriNavDestination.SETTINGS &&
+                labels.titleFor(it).contains(trimmed, ignoreCase = true)
+        }
     }
     val showHome = trimmed.isEmpty() || labels.home.contains(trimmed, ignoreCase = true)
     val showSettings = trimmed.isEmpty() || labels.settings.contains(trimmed, ignoreCase = true)
@@ -283,7 +351,7 @@ private fun ShioriSharedSidebar(
     val showRibbon = targetRibbonY != null && (
         selected == ShioriNavDestination.HOME && showHome ||
             selected == ShioriNavDestination.SETTINGS && showSettings ||
-            ((libraryExpanded || trimmed.isNotEmpty()) && visibleLibraryEntries.any { it.dest == selected })
+            ((libraryExpanded || trimmed.isNotEmpty()) && selected in visibleLibraryEntries)
         )
 
     Column(
@@ -387,12 +455,12 @@ private fun ShioriSharedSidebar(
                     if (libraryExpanded || trimmed.isNotEmpty()) {
                         visibleLibraryEntries.forEach { entry ->
                             SidebarNavItem(
-                                label = entry.label,
+                                label = labels.titleFor(entry),
                                 icon = entry.icon,
-                                selected = selected == entry.dest,
-                                onClick = { onSelect(entry.dest) },
+                                selected = selected == entry,
+                                onClick = { onSelect(entry) },
                                 modifier = Modifier.onGloballyPositioned { coords ->
-                                    itemOffsets[entry.dest] = coords.positionInParent().y
+                                    itemOffsets[entry] = coords.positionInParent().y
                                 }
                             )
                         }
@@ -417,6 +485,8 @@ private fun ShioriSharedSidebar(
                         }
                     )
                 }
+                // Let the last destination scroll above the floating player on small tablets.
+                Spacer(Modifier.height(96.dp))
             }
 
             // 「栞」Liquid Bookmark Indicator gliding cleanly along active item
@@ -568,22 +638,14 @@ private fun SidebarNavItem(
 
 @Composable
 private fun ShioriCompactRail(
+    short: Boolean,
     selected: ShioriNavDestination,
     onSelect: (ShioriNavDestination) -> Unit,
     labels: ShioriShellLabels
 ) {
     val colors = FlamingoTheme.colors
     val railBg = if (colors.isDark) Color(0xFF121214) else Color(0xFFF3F3F7)
-    val railItems = remember {
-        listOf(
-            ShioriNavDestination.HOME to ShioriIcons.ShioriMark,
-            ShioriNavDestination.ALL_SONGS to ShioriIcons.MusicNote,
-            ShioriNavDestination.ALBUMS to ShioriIcons.Album,
-            ShioriNavDestination.PLAYLISTS to ShioriIcons.PlaylistPlay,
-            ShioriNavDestination.FAVORITES to ShioriIcons.Favorite,
-            ShioriNavDestination.SETTINGS to ShioriIcons.Settings
-        )
-    }
+    val railItems = if (short) shortRailItems else ShioriNavDestination.entries
 
     Column(
         modifier = Modifier
@@ -594,27 +656,38 @@ private fun ShioriCompactRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        railItems.forEach { (dest, icon) ->
-            val isSelected = dest == selected
-            val shape = remember { FlamingoRoundedCornerShape(12.dp) }
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(shape)
-                    .background(
-                        if (isSelected) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
-                        else Color.Transparent
-                    )
-                    .clickable { onSelect(dest) },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = labels.titleFor(dest),
-                    tint = if (isSelected) colors.primary else colors.textSecondary,
-                    modifier = Modifier.size(21.dp)
-                )
+        railItems.forEach { dest ->
+            if (short && dest == ShioriNavDestination.SETTINGS) {
+                DestinationMenu(selected, onSelect, labels) { open ->
+                    RailButton(ShioriIcons.MoreHoriz, labels.librarySection, selected !in railItems, open)
+                }
             }
+            RailButton(dest.icon, labels.titleFor(dest), dest == selected) { onSelect(dest) }
         }
+    }
+}
+
+private val shortRailItems = listOf(
+    ShioriNavDestination.HOME,
+    ShioriNavDestination.ALL_SONGS,
+    ShioriNavDestination.ALBUMS,
+    ShioriNavDestination.SETTINGS
+)
+
+@Composable
+private fun RailButton(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = FlamingoTheme.colors
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(FlamingoRoundedCornerShape(12.dp))
+            .background(
+                if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
+                else Color.Transparent
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, label, Modifier.size(21.dp), tint = if (selected) colors.primary else colors.textSecondary)
     }
 }
