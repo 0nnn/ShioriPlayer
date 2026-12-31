@@ -1,13 +1,15 @@
 package com.asahi.shiori.desktop.data
 
-import com.asahi.shiori.domain.model.AiTargetLanguage
 import com.asahi.shiori.domain.model.AppSettings
-import com.asahi.shiori.domain.model.LyricWeight
-import com.asahi.shiori.domain.model.ReplayGainMode
-import com.asahi.shiori.domain.model.SongSortOrder
-import com.asahi.shiori.domain.model.ThemeMode
+import com.asahi.shiori.domain.model.PlaybackSessionSnapshot
 import com.asahi.shiori.domain.port.SettingsPort
-import com.asahi.shiori.lyrics.ruby.DEFAULT_RUBY_DICT_REPO_URL
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.AtomicMoveNotSupportedException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,40 +30,23 @@ data class DesktopPlaylistRecord(
     val createdAtMs: Long = 0L
 )
 
+// Preserve the desktop defaults without changing Android's DataStore defaults.
+private fun defaultDesktopAppSettings() = AppSettings(
+    excludeUnderOneMinute = false,
+    lyricBlurEffect = true,
+    nowPlayingBackgroundEffect = true,
+    landscapeVerticalCjkEnabled = false,
+    readEmbeddedCover = true,
+    refreshEveryTime = true
+)
+
 @Serializable
 data class DesktopPersistedConfig(
-    val themeMode: String = ThemeMode.AUTO.name,
+    val appSettings: AppSettings = defaultDesktopAppSettings(),
+    val lastSession: PlaybackSessionSnapshot = PlaybackSessionSnapshot(),
     val appLanguage: String = "auto",
     val musicFolders: List<String> = emptyList(),
     val hiddenFolders: List<String> = emptyList(),
-    val excludeUnderOneMinute: Boolean = false,
-    val songSortOrder: String = SongSortOrder.TITLE.name,
-    val sortDescending: Boolean = false,
-    val listenHistoryEnabled: Boolean = true,
-    val nowPlayingShowVolumeBar: Boolean = true,
-    val nowPlayingTranslation: Boolean = true,
-    val lyricFontSizeSp: Float = 30.5f,
-    val lyricWeight: String = LyricWeight.EXTRA_BOLD.name,
-    val lyricLineBalance: Boolean = false,
-    val lyricBlurEffect: Boolean = true,
-    val lyricFuriganaEnabled: Boolean = true,
-    val lyricCleanRedundantRuby: Boolean = true,
-    val onlineRubyDictEnabled: Boolean = true,
-    val rubyDictRepoUrl: String = DEFAULT_RUBY_DICT_REPO_URL,
-    val rubyDictApiUrl: String = "",
-    val embeddedLyricsFirst: Boolean = true,
-    val lyricFilterCredits: Boolean = false,
-    val landscapeVerticalCjkEnabled: Boolean = false,
-    val trackLyricOffsets: Map<String, Int> = emptyMap(),
-    val replayGainMode: String = ReplayGainMode.OFF.name,
-    val replayGainPreampDb: Float = 0f,
-    val replayGainFallbackGainDb: Float = 0f,
-    val replayGainPreventClipping: Boolean = true,
-    val aiAutoTranslateEnabled: Boolean = false,
-    val aiApiBaseUrl: String = "https://api.openai.com/v1",
-    val aiApiKey: String = "",
-    val aiModel: String = "gpt-4o-mini",
-    val aiTargetLanguage: String = AiTargetLanguage.ZH_CN.name,
     val volume: Float = 0.85f,
     val recentTrackUris: List<String> = emptyList(),
     val favoriteTrackUris: List<String> = emptyList(),
@@ -78,6 +63,7 @@ class DesktopSettingsStore(
 
     private val json = Json {
         prettyPrint = true
+        coerceInputValues = true
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
@@ -86,106 +72,54 @@ class DesktopSettingsStore(
     private val _config = MutableStateFlow(loadInitial(initialDefaultFolders))
     val config: StateFlow<DesktopPersistedConfig> = _config.asStateFlow()
 
-    private val _settings = MutableStateFlow(_config.value.toAppSettings())
+    private val _settings = MutableStateFlow(_config.value.appSettings)
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     private fun loadInitial(defaultFolders: List<String>): DesktopPersistedConfig {
-        if (file.exists()) {
-            val loaded = runCatching {
-                json.decodeFromString<DesktopPersistedConfig>(file.readText(Charsets.UTF_8))
-            }.getOrNull()
-            if (loaded != null) return loaded
-        }
-        return DesktopPersistedConfig(musicFolders = defaultFolders)
+        val fallback = DesktopPersistedConfig(musicFolders = defaultFolders)
+        if (!file.isFile) return fallback
+        val root = runCatching { json.parseToJsonElement(file.readText()).jsonObject }
+            .getOrNull() ?: return fallback
+        val legacy = "appSettings" !in root
+        val loaded = runCatching {
+            val config = json.decodeFromJsonElement<DesktopPersistedConfig>(root)
+            if (!legacy) config else {
+                val defaults = json.encodeToJsonElement(config.appSettings).jsonObject
+                val merged = JsonObject(defaults + root.filterKeys { it in defaults })
+                config.copy(appSettings = json.decodeFromJsonElement<AppSettings>(merged))
+            }
+        }.getOrNull() ?: return fallback
+        // A failed migration write leaves the original intact and can retry on next launch.
+        if (legacy) runCatching { persist(loaded) }
+        return loaded
     }
 
     override suspend fun update(transform: (AppSettings) -> AppSettings) {
-        updateConfig { current ->
-            val updated = transform(current.toAppSettings())
-            current.copy(
-                themeMode = updated.themeMode.name,
-                excludeUnderOneMinute = updated.excludeUnderOneMinute,
-                songSortOrder = updated.songSortOrder.name,
-                sortDescending = updated.sortDescending,
-                listenHistoryEnabled = updated.listenHistoryEnabled,
-                nowPlayingShowVolumeBar = updated.nowPlayingShowVolumeBar,
-                nowPlayingTranslation = updated.nowPlayingTranslation,
-                lyricFontSizeSp = updated.lyricFontSizeSp,
-                lyricWeight = updated.lyricWeight.name,
-                lyricLineBalance = updated.lyricLineBalance,
-                lyricBlurEffect = updated.lyricBlurEffect,
-                lyricFuriganaEnabled = updated.lyricFuriganaEnabled,
-                lyricCleanRedundantRuby = updated.lyricCleanRedundantRuby,
-                onlineRubyDictEnabled = updated.onlineRubyDictEnabled,
-                rubyDictRepoUrl = updated.rubyDictRepoUrl,
-                rubyDictApiUrl = updated.rubyDictApiUrl,
-                embeddedLyricsFirst = updated.embeddedLyricsFirst,
-                lyricFilterCredits = updated.lyricFilterCredits,
-                landscapeVerticalCjkEnabled = updated.landscapeVerticalCjkEnabled,
-                trackLyricOffsets = updated.trackLyricOffsets,
-                replayGainMode = updated.replayGainMode.name,
-                replayGainPreampDb = updated.replayGainPreampDb,
-                replayGainFallbackGainDb = updated.replayGainFallbackGainDb,
-                replayGainPreventClipping = updated.replayGainPreventClipping,
-                aiAutoTranslateEnabled = updated.aiAutoTranslateEnabled,
-                aiApiBaseUrl = updated.aiApiBaseUrl,
-                aiApiKey = updated.aiApiKey,
-                aiModel = updated.aiModel,
-                aiTargetLanguage = updated.aiTargetLanguage.name
-            )
-        }
+        updateConfig { it.copy(appSettings = transform(it.appSettings)) }
     }
 
     suspend fun updateConfig(transform: (DesktopPersistedConfig) -> DesktopPersistedConfig) {
         ioMutex.withLock {
             val next = transform(_config.value)
+            withContext(Dispatchers.IO) { persist(next) }
             _config.value = next
-            _settings.value = next.toAppSettings()
-            persist(next)
+            _settings.value = next.appSettings
         }
     }
 
-    private suspend fun persist(config: DesktopPersistedConfig) = withContext(Dispatchers.IO) {
-        runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(json.encodeToString(config), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(json.encodeToString(config), Charsets.UTF_8)
-                tmp.delete()
+    private fun persist(config: DesktopPersistedConfig) {
+        val target = file.toPath().toAbsolutePath()
+        Files.createDirectories(target.parent)
+        val tmp = Files.createTempFile(target.parent, "settings", ".tmp")
+        try {
+            Files.writeString(tmp, json.encodeToString(config))
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
             }
+        } finally {
+            Files.deleteIfExists(tmp)
         }
     }
-
-    private fun DesktopPersistedConfig.toAppSettings(): AppSettings = AppSettings(
-        themeMode = ThemeMode.fromStored(themeMode),
-        excludeUnderOneMinute = excludeUnderOneMinute,
-        songSortOrder = SongSortOrder.fromStored(songSortOrder),
-        sortDescending = sortDescending,
-        listenHistoryEnabled = listenHistoryEnabled,
-        nowPlayingShowVolumeBar = nowPlayingShowVolumeBar,
-        nowPlayingTranslation = nowPlayingTranslation,
-        lyricFontSizeSp = lyricFontSizeSp,
-        lyricWeight = LyricWeight.fromStored(lyricWeight),
-        lyricLineBalance = lyricLineBalance,
-        lyricBlurEffect = lyricBlurEffect,
-        lyricFuriganaEnabled = lyricFuriganaEnabled,
-        lyricCleanRedundantRuby = lyricCleanRedundantRuby,
-        onlineRubyDictEnabled = onlineRubyDictEnabled,
-        rubyDictRepoUrl = rubyDictRepoUrl,
-        rubyDictApiUrl = rubyDictApiUrl,
-        embeddedLyricsFirst = embeddedLyricsFirst,
-        lyricFilterCredits = lyricFilterCredits,
-        landscapeVerticalCjkEnabled = landscapeVerticalCjkEnabled,
-        trackLyricOffsets = trackLyricOffsets,
-        replayGainMode = ReplayGainMode.fromStored(replayGainMode),
-        replayGainPreampDb = replayGainPreampDb,
-        replayGainFallbackGainDb = replayGainFallbackGainDb,
-        replayGainPreventClipping = replayGainPreventClipping,
-        aiAutoTranslateEnabled = aiAutoTranslateEnabled,
-        aiApiBaseUrl = aiApiBaseUrl,
-        aiApiKey = aiApiKey,
-        aiModel = aiModel,
-        aiTargetLanguage = AiTargetLanguage.fromStored(aiTargetLanguage)
-    )
 }

@@ -697,7 +697,9 @@ private fun LocalPositionNowPlayingOverlay(
     val sleepTimerState by playbackPort.sleepTimerState.collectAsState()
     val strings = LocalShioriStrings.current
 
-    var currentPage by remember { mutableStateOf(NowPlayingPage.LYRIC) }
+    var currentPage by remember(settings.fullScreenStaticCover) {
+        mutableStateOf(if (settings.fullScreenStaticCover) NowPlayingPage.ALBUM else NowPlayingPage.LYRIC)
+    }
     var showMoreSheet by remember { mutableStateOf(false) }
     var moreMenuPage by remember { mutableStateOf(MoreMenuPage.Main) }
     var showOutputPopover by remember { mutableStateOf(false) }
@@ -733,7 +735,7 @@ private fun LocalPositionNowPlayingOverlay(
             artworkUri = currentTrack.artworkUri,
             isPlaying = state.isPlaying,
             isVisible = true,
-            driftEnabled = true,
+            driftEnabled = settings.nowPlayingBackgroundEffect && currentPage != NowPlayingPage.ALBUM,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -780,7 +782,9 @@ private fun LocalPositionNowPlayingOverlay(
                 showOutputPopover = !showOutputPopover
             },
             onToggleLyricPage = {
-                currentPage = NowPlayingPage.LYRIC
+                currentPage = if (settings.fullScreenStaticCover && currentPage == NowPlayingPage.LYRIC) {
+                    NowPlayingPage.ALBUM
+                } else NowPlayingPage.LYRIC
             },
             onToggleQueuePage = {
                 currentPage = if (currentPage == NowPlayingPage.QUEUE) {
@@ -792,7 +796,7 @@ private fun LocalPositionNowPlayingOverlay(
             onToggleShuffle = playbackPort::toggleShuffle,
             onCycleRepeat = playbackPort::cycleRepeatMode,
             onSelectQueueIndex = playbackPort::skipToQueueIndex,
-            useAlbumShowcase = false,
+            useAlbumShowcase = currentPage == NowPlayingPage.ALBUM,
             useVerticalCjk = useVerticalCjk,
             showVocalSeparation = false,
             contentPadding = PaddingValues(0.dp),

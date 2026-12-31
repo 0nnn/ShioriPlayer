@@ -1,41 +1,23 @@
 package com.asahi.shiori.ui.settings
 
+import android.widget.Toast
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.asahi.shiori.R
 import com.asahi.shiori.ui.components.FlamingoColumnScreen
-import com.asahi.shiori.ui.components.FlamingoDivider
-import com.asahi.shiori.ui.components.FlamingoGroupedCard
-import com.asahi.shiori.ui.components.FlamingoSwitch
 import com.asahi.shiori.ui.components.hairlineBorder
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
-import com.asahi.shiori.ui.theme.FlamingoTheme
 
 @Composable
 fun LibraryOverviewScreen(
@@ -45,7 +27,12 @@ fun LibraryOverviewScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val folders by viewModel.folders.collectAsState()
-    val colors = FlamingoTheme.colors
+    val settings by viewModel.settings.collectAsState()
+    val tracks by viewModel.tracks.collectAsState()
+    val albums by viewModel.albums.collectAsState()
+    val artists by viewModel.artists.collectAsState()
+    val scanning by viewModel.isScanning.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val shape = remember { FlamingoRoundedCornerShape(8.dp) }
 
     FlamingoColumnScreen(
@@ -53,77 +40,39 @@ fun LibraryOverviewScreen(
         onBack = onBack,
         constrainMaxWidth = constrainMaxWidth
     ) {
-        if (folders.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 72.dp, horizontal = 24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(id = R.string.settings_library_empty_folders),
-                    fontSize = 15.sp,
-                    color = colors.textSecondary
+        LibraryOverviewContent(
+            settings = settings,
+            trackCount = tracks.size,
+            albumCount = albums.size,
+            artistCount = artists.size,
+            folders = folders,
+            scanning = scanning,
+            onRefreshEveryTime = viewModel::setRefreshEveryTime,
+            onExcludeShort = viewModel::setExcludeUnderOneMinute,
+            onEmbeddedCover = viewModel::setReadEmbeddedCover,
+            onRescan = {
+                val scanningToast = Toast.makeText(context, R.string.tip_scanning, Toast.LENGTH_SHORT)
+                scanningToast.show()
+                viewModel.scanLibrary { count ->
+                    scanningToast.cancel()
+                    val msg = if (count == 0) {
+                        context.getString(R.string.tip_no_song)
+                    } else {
+                        context.getString(R.string.tip_scan_finished, count)
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSetHidden = viewModel::setFolderHidden,
+            onOpen = onOpenFolder,
+            folderIcon = {
+                Image(
+                    painter = painterResource(id = R.drawable.placeholder_folder),
+                    contentDescription = null,
+                    modifier = Modifier.padding(start = 16.dp).size(54.dp).clip(shape).hairlineBorder(shape)
                 )
             }
-        } else {
-            FlamingoGroupedCard {
-                folders.forEachIndexed { index, folder ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(80.dp)
-                            .clickable { onOpenFolder(folder.path, folder.name) }
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.placeholder_folder),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(shape)
-                                .hairlineBorder(shape)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = folder.name,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = stringResource(id = R.string.settings_library_folder_tracks, folder.trackCount),
-                                fontSize = 12.5.sp,
-                                color = colors.textSecondary
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        FlamingoSwitch(
-                            checked = !folder.isHidden,
-                            onCheckedChange = { visible ->
-                                viewModel.setFolderHidden(folder.path, !visible)
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_action_next),
-                            contentDescription = null,
-                            tint = colors.onBackground,
-                            modifier = Modifier
-                                .height(12.dp)
-                                .alpha(0.30f)
-                        )
-                    }
-                    if (index < folders.lastIndex) {
-                        FlamingoDivider(startIndent = 82.dp)
-                    }
-                }
-            }
-        }
-        SettingsGroupSpacer(24.dp)
+        )
+        if (folders.isEmpty()) SettingsSectionFooter(stringResource(R.string.settings_library_empty_folders))
     }
 }

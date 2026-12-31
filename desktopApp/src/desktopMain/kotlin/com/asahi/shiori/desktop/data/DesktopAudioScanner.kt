@@ -41,7 +41,8 @@ class DesktopAudioScanner(
 
     fun scanFolders(
         roots: List<String>,
-        excludeUnderOneMinute: Boolean = false
+        excludeUnderOneMinute: Boolean = false,
+        readEmbeddedCover: Boolean = true
     ): List<ScannedDesktopTrack> {
         val seenPaths = HashSet<String>()
         val results = ArrayList<ScannedDesktopTrack>()
@@ -59,7 +60,7 @@ class DesktopAudioScanner(
                 .forEach { file ->
                     val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                     if (seenPaths.add(canonical)) {
-                        val scanned = readTrack(file)
+                        val scanned = readTrack(file, readEmbeddedCover)
                         if (scanned != null && (!excludeUnderOneMinute || scanned.track.durationMs >= 60_000L || scanned.track.durationMs == 0L)) {
                             results.add(scanned)
                         }
@@ -69,7 +70,7 @@ class DesktopAudioScanner(
         return results
     }
 
-    fun readTrack(file: File): ScannedDesktopTrack? {
+    fun readTrack(file: File, readEmbeddedCover: Boolean = true): ScannedDesktopTrack? {
         if (!file.exists() || !file.isFile) return null
         val ext = file.extension.lowercase()
         val mime = mimeForExtension(ext)
@@ -90,7 +91,7 @@ class DesktopAudioScanner(
         var durationMs = 0L
         var bitrateKbps = 0
         var sampleRateHz = 0
-        var artworkUri: String? = findCachedArtwork(file)
+        var artworkUri: String? = if (readEmbeddedCover) findCachedArtwork(file) else null
         var rgTrackGain: Float? = null
         var rgTrackPeak: Float? = null
         var rgAlbumGain: Float? = null
@@ -126,7 +127,7 @@ class DesktopAudioScanner(
                 rgAlbumGain = parseReplayGainDb(tag.firstRaw("REPLAYGAIN_ALBUM_GAIN"))
                 rgAlbumPeak = tag.firstRaw("REPLAYGAIN_ALBUM_PEAK")?.toFloatOrNull()
 
-                if (artworkUri == null) {
+                if (readEmbeddedCover && artworkUri == null) {
                     val embeddedBytes = runCatching {
                         tag.artworkList
                             ?.firstOrNull { art -> art?.binaryData?.isNotEmpty() == true }
@@ -155,7 +156,7 @@ class DesktopAudioScanner(
         }
 
         // Fallback embedded artwork extraction via ffmpeg for formats jaudiotagger misses (Opus/MKA/WV/APE/DSF/etc.)
-        if (artworkUri == null && (!taggerSucceeded || ext in FFMPEG_ARTWORK_FALLBACK_EXTENSIONS)) {
+        if (readEmbeddedCover && artworkUri == null && (!taggerSucceeded || ext in FFMPEG_ARTWORK_FALLBACK_EXTENSIONS)) {
             val extracted = extractArtworkViaFfmpeg(file)
             if (extracted != null && extracted.isNotEmpty()) {
                 artworkUri = cacheArtwork(file, extracted)

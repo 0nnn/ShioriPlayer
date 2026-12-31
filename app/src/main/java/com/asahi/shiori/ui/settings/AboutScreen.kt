@@ -151,64 +151,71 @@ fun AboutScreen(
         onBack = onBack,
         constrainMaxWidth = constrainMaxWidth
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(78.dp)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = iconShape,
-                        ambientColor = Color.Black.copy(alpha = 0.14f),
-                        spotColor = Color.Black.copy(alpha = 0.20f)
+        AboutContent(
+            version = versionName,
+            platform = "Android ${android.os.Build.VERSION.RELEASE}",
+            engine = "Media3 ExoPlayer",
+            onOpenUrl = { openExternalUrl(context, it) },
+            header = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(78.dp)
+                            .shadow(
+                                elevation = 8.dp,
+                                shape = iconShape,
+                                ambientColor = Color.Black.copy(alpha = 0.14f),
+                                spotColor = Color.Black.copy(alpha = 0.20f)
+                            )
+                            .clip(iconShape)
+                            .background(Color(0xFFFFFBF7))
+                            .border(0.5.dp, colors.onBackground.copy(alpha = 0.08f), iconShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.shiori_icon),
+                            contentDescription = appName,
+                            modifier = Modifier.size(54.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = appName,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onBackground
                     )
-                    .clip(iconShape)
-                    .background(Color(0xFFFFFBF7))
-                    .border(0.5.dp, colors.onBackground.copy(alpha = 0.08f), iconShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.shiori_icon),
-                    contentDescription = appName,
-                    modifier = Modifier.size(54.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = appName,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.onBackground
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .clip(versionPillShape)
-                    .background(colors.onBackground.copy(alpha = 0.06f))
-                    .clickable { copyVersion() }
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = "v$versionName",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textSecondary
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = stringResource(id = R.string.about_tagline),
-                fontSize = 13.5.sp,
-                color = colors.textSecondary
-            )
-        }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(versionPillShape)
+                            .background(colors.onBackground.copy(alpha = 0.06f))
+                            .clickable { copyVersion() }
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "v$versionName",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(id = R.string.about_tagline),
+                        fontSize = 13.5.sp,
+                        color = colors.textSecondary
+                    )
+                }
 
-        SettingsSectionHeader(stringResource(id = R.string.settings_others_about_info))
-        FlamingoGroupedCard {
+            }
+        ) {
+            FlamingoDivider()
             SettingsNavigationRow(
                 title = stringResource(id = R.string.about_version),
                 trailing = {
@@ -219,18 +226,6 @@ fun AboutScreen(
                     )
                 },
                 onClick = { copyVersion() }
-            )
-            FlamingoDivider()
-            SettingsNavigationRow(
-                title = stringResource(id = R.string.about_github),
-                desc = "github.com/0nnn/ShioriPlayer",
-                onClick = { openExternalUrl(context, "https://github.com/0nnn/ShioriPlayer") }
-            )
-            FlamingoDivider()
-            SettingsNavigationRow(
-                title = stringResource(id = R.string.about_license),
-                desc = stringResource(id = R.string.about_license_gpl3),
-                onClick = { openExternalUrl(context, "https://www.gnu.org/licenses/gpl-3.0.html") }
             )
             FlamingoDivider()
             SettingsNavigationRow(

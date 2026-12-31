@@ -1,9 +1,5 @@
 package com.asahi.shiori.ui.settings
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -21,8 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,20 +29,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import com.asahi.shiori.R
+import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.components.rememberPlatformHapticClick
+import com.asahi.shiori.ui.components.rememberPlatformHapticTick
 import com.asahi.shiori.ui.components.FlamingoDivider
-import com.asahi.shiori.ui.components.FlamingoHaptics
 import com.asahi.shiori.ui.components.FlamingoSwitch
-import com.asahi.shiori.ui.components.LocalHapticEnabled
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 
@@ -183,7 +174,7 @@ fun SettingsNavigationRow(
             if (!accentTitle) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Icon(
-                    painter = painterResource(id = R.drawable.ic_action_next),
+                    imageVector = ShioriIcons.ChevronRight,
                     contentDescription = null,
                     tint = if (selected) colors.primary else colors.onBackground,
                     modifier = Modifier
@@ -234,14 +225,13 @@ fun SettingsSwitchRow(
 ) {
     val colors = FlamingoTheme.colors
     val compact = isShortLandscapeWindow()
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val click = rememberPlatformHapticClick()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled) {
-                FlamingoHaptics.click(view, hapticEnabled)
+                click()
                 onCheckedChange(!checked)
             }
             .padding(horizontal = 18.dp, vertical = if (compact) 9.5.dp else 12.dp),
@@ -284,8 +274,8 @@ fun <T> SettingsSelectRow(
 ) {
     val colors = FlamingoTheme.colors
     val compact = isShortLandscapeWindow()
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
+    val click = rememberPlatformHapticClick()
+    val tick = rememberPlatformHapticTick()
     var expanded by remember { mutableStateOf(false) }
     val selectedLabel = options.firstOrNull { it.first == selected }?.second.orEmpty()
     val chevronRotation by animateFloatAsState(
@@ -300,7 +290,7 @@ fun <T> SettingsSelectRow(
                 .fillMaxWidth()
                 .alpha(if (enabled) 1f else 0.45f)
                 .clickable(enabled = enabled) {
-                    FlamingoHaptics.tick(view, hapticEnabled)
+                    tick()
                     expanded = !expanded
                 }
                 .padding(horizontal = 18.dp, vertical = if (compact) 11.dp else 14.dp),
@@ -319,7 +309,7 @@ fun <T> SettingsSelectRow(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Icon(
-                painter = painterResource(id = R.drawable.ic_action_next),
+                imageVector = ShioriIcons.ChevronRight,
                 contentDescription = null,
                 tint = colors.onBackground,
                 modifier = Modifier
@@ -342,7 +332,7 @@ fun <T> SettingsSelectRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                FlamingoHaptics.click(view, hapticEnabled)
+                                click()
                                 expanded = false
                                 onSelect(value)
                             }
@@ -358,7 +348,7 @@ fun <T> SettingsSelectRow(
                         )
                         if (isSelected) {
                             Icon(
-                                imageVector = Icons.Rounded.Check,
+                                imageVector = ShioriIcons.Check,
                                 contentDescription = null,
                                 tint = colors.primary,
                                 modifier = Modifier.size(18.dp)
@@ -368,18 +358,5 @@ fun <T> SettingsSelectRow(
                 }
             }
         }
-    }
-}
-
-fun openExternalUrl(context: Context, url: String) {
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        if (intent.resolveActivity(context.packageManager) != null) {
-            ContextCompat.startActivity(context, intent, null)
-        } else {
-            Toast.makeText(context, R.string.tip_intent_resolve_failed, Toast.LENGTH_SHORT).show()
-        }
-    }.onFailure {
-        Toast.makeText(context, R.string.tip_intent_resolve_failed, Toast.LENGTH_SHORT).show()
     }
 }

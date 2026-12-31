@@ -41,6 +41,43 @@ class DesktopStage4EngineTest {
     }
 
     @Test
+    fun flatSettingsMigrateOnceAndPreserveDesktopAndSharedValues() = runBlocking {
+        val dir = Files.createTempDirectory("shiori-migration").toFile()
+        try {
+            val file = File(dir, "settings.json")
+            file.writeText("""
+                {
+                    "themeMode": "DARK", "appLanguage": "ja", "volume": 0.42,
+                    "musicFolders": ["/music"], "hiddenFolders": ["/music/private"],
+                    "playlists": [{"id": 1, "name": "Test", "trackUris": ["a"]}],
+                    "trackLyricOffsets": {"a": -150}, "favoriteTrackUris": ["a"],
+                    "landscapeVerticalCjkEnabled": true, "lyricBlurEffect": false
+                }
+            """.trimIndent())
+            val store = DesktopSettingsStore(file, emptyList())
+            val migrated = store.config.value
+            assertEquals(ThemeMode.DARK, migrated.appSettings.themeMode)
+            assertEquals(-150, migrated.appSettings.trackLyricOffsets["a"])
+            assertTrue(migrated.appSettings.landscapeVerticalCjkEnabled)
+            assertTrue(!migrated.appSettings.lyricBlurEffect)
+            assertTrue(!migrated.appSettings.excludeUnderOneMinute)
+            assertEquals(listOf("a"), migrated.playlists.single().trackUris)
+            assertEquals(listOf("/music/private"), migrated.hiddenFolders)
+            assertEquals("ja", migrated.appLanguage)
+            assertTrue(file.readText().contains("\"appSettings\""))
+            store.update { it.copy(uiScale = 1.25f, refreshEveryTime = false, readEmbeddedCover = false) }
+            val beforeReload = file.readText()
+            val reloaded = DesktopSettingsStore(file, emptyList())
+            assertEquals(migrated.copy(appSettings = migrated.appSettings.copy(
+                uiScale = 1.25f, refreshEveryTime = false, readEmbeddedCover = false
+            )), reloaded.config.value)
+            assertEquals(beforeReload, file.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun audioScannerReadsGeneratedWavAndSidecarRubyLrc() {
         val tempDir = Files.createTempDirectory("shiori-scanner-test").toFile()
         try {
@@ -171,6 +208,8 @@ class DesktopStage4EngineTest {
             val found = scanner.findFolderCover(tempDir)
             assertEquals(cover.canonicalPath, found?.canonicalPath)
 
+            val folderOnly = scanner.readTrack(wav, readEmbeddedCover = false)
+            assertTrue(folderOnly?.track?.artworkUri?.endsWith("Cover.PNG") == true)
             val scanned = scanner.readTrack(wav)
             assertTrue("Expected artworkUri to point to Cover.PNG", scanned?.track?.artworkUri?.endsWith("Cover.PNG") == true)
         } finally {

@@ -1,5 +1,8 @@
 package com.asahi.shiori.domain.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class ThemeMode {
     AUTO, LIGHT, DARK;
 
@@ -10,6 +13,7 @@ enum class ThemeMode {
     }
 }
 
+@Serializable
 enum class SongSortOrder {
     TITLE, DURATION, ARTIST, MODIFIED_DATE;
 
@@ -20,6 +24,7 @@ enum class SongSortOrder {
     }
 }
 
+@Serializable
 enum class CodecMode {
     AUTO, FFMPEG, SYSTEM;
 
@@ -30,6 +35,7 @@ enum class CodecMode {
     }
 }
 
+@Serializable
 enum class FluidQuality {
     LOW, BALANCED, HIGH, NATIVE;
 
@@ -42,6 +48,7 @@ enum class FluidQuality {
     }
 }
 
+@Serializable
 enum class LyricWeight {
     THIN, EXTRA_LIGHT, LIGHT, REGULAR, MEDIUM, SEMI_BOLD, BOLD, EXTRA_BOLD, BLACK;
 
@@ -56,6 +63,7 @@ enum class LyricWeight {
     }
 }
 
+@Serializable
 enum class AiTargetLanguage(val promptName: String) {
     ZH_CN("简体中文"),
     ZH_TW("繁體中文"),
@@ -69,6 +77,7 @@ enum class AiTargetLanguage(val promptName: String) {
     }
 }
 
+@Serializable
 enum class ReplayGainMode {
     OFF, TRACK, ALBUM, AUTO;
 
@@ -83,6 +92,7 @@ enum class ReplayGainMode {
  * Complete immutable snapshot of persistent user preferences stored in DataStore.
  * Runtime-only states (such as Lyricon connection status) are deliberately excluded.
  */
+@Serializable
 data class AppSettings(
     // UI & Theme
     val themeMode: ThemeMode = ThemeMode.AUTO,
@@ -183,6 +193,7 @@ data class AppSettings(
     }
 }
 
+@Serializable
 data class PlaybackSessionSnapshot(
     val lastTrackUri: String? = null,
     val shuffleEnabled: Boolean = false,

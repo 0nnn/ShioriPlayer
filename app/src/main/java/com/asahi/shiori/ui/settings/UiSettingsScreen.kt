@@ -14,7 +14,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -26,16 +25,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.asahi.shiori.R
-import com.asahi.shiori.domain.model.ThemeMode
+import com.asahi.shiori.ui.strings.ShioriLanguage
 import com.asahi.shiori.ui.components.FlamingoColumnScreen
 import com.asahi.shiori.ui.components.FlamingoDivider
-import com.asahi.shiori.ui.components.FlamingoGroupedCard
 import com.asahi.shiori.ui.components.FlamingoOptionSheet
 import com.asahi.shiori.ui.components.FlamingoStepperSlider
-import com.asahi.shiori.ui.components.FlamingoValueSlider
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import com.asahi.shiori.ui.theme.FlamingoTheme
-import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -47,39 +43,39 @@ fun UiSettingsScreen(
     val settings by viewModel.settings.collectAsState()
     var showCornerSheet by rememberSaveable { mutableStateOf(false) }
 
-    // Keep local draft while dragging UI scale so density changes never jitter the thumb under the finger
-    var isDraggingScale by remember { mutableStateOf(false) }
-    var draftUiScale by remember(settings.uiScale) { mutableFloatStateOf(settings.uiScale) }
-    val displayedScale = if (isDraggingScale) draftUiScale else settings.uiScale
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val localeManager = if (android.os.Build.VERSION.SDK_INT >= 33) {
+        context.getSystemService(android.app.LocaleManager::class.java)
+    } else null
 
     FlamingoColumnScreen(
         title = stringResource(id = R.string.settings_performance_ui_title),
         onBack = onBack,
         constrainMaxWidth = constrainMaxWidth
     ) {
-        FlamingoGroupedCard {
-            SettingsSelectRow(
-                title = stringResource(id = R.string.settings_performance_ui_theme),
-                options = listOf(
-                    ThemeMode.AUTO to stringResource(id = R.string.theme_mode_auto),
-                    ThemeMode.DARK to stringResource(id = R.string.theme_mode_dark),
-                    ThemeMode.LIGHT to stringResource(id = R.string.theme_mode_light)
-                ),
-                selected = settings.themeMode,
-                onSelect = viewModel::setThemeMode
-            )
-            FlamingoDivider()
-            SettingsSwitchRow(
-                title = stringResource(id = R.string.settings_performance_ui_haptic),
-                checked = settings.hapticFeedback,
-                onCheckedChange = viewModel::setHapticFeedback
-            )
-            FlamingoDivider()
-            SettingsSwitchRow(
-                title = stringResource(id = R.string.settings_performance_ui_blur_effect_title),
-                checked = settings.barBlurEffect,
-                onCheckedChange = viewModel::setBarBlurEffect
-            )
+        UiSettingsContent(
+            settings = settings,
+            capabilities = PlatformSettingsCapabilities(
+                haptics = true, barBlur = true, languagePicker = localeManager != null
+            ),
+            language = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                ShioriLanguage.fromStored(localeManager?.applicationLocales?.toLanguageTags())
+            } else ShioriLanguage.AUTO,
+            onLanguage = { language ->
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    localeManager?.applicationLocales = android.os.LocaleList.forLanguageTags(
+                        if (language == ShioriLanguage.AUTO) "" else language.tag
+                    )
+                }
+            },
+            onTheme = viewModel::setThemeMode,
+            onScale = viewModel::setUiScale,
+            onVolume = viewModel::setShowVolumeBar,
+            onStatic = viewModel::setFullScreenStaticCover,
+            onMotion = viewModel::setBackgroundEffect,
+            onHaptic = viewModel::setHapticFeedback,
+            onBlur = viewModel::setBarBlurEffect
+        ) {
             FlamingoDivider()
             SettingsNavigationRow(
                 title = stringResource(id = R.string.settings_performance_ui_screen_corner_title),
@@ -87,55 +83,6 @@ fun UiSettingsScreen(
                 onClick = { showCornerSheet = true }
             )
         }
-
-        SettingsGroupSpacer()
-        FlamingoGroupedCard {
-            FlamingoValueSlider(
-                title = stringResource(id = R.string.settings_performance_ui_scale),
-                valueText = String.format(Locale.US, "%.2f", displayedScale),
-                value = displayedScale,
-                valueRange = 0.80f..1.25f,
-                onValueChange = {
-                    isDraggingScale = true
-                    draftUiScale = (it * 20f).roundToInt() / 20f
-                },
-                onValueChangeFinished = {
-                    isDraggingScale = false
-                    viewModel.setUiScale(draftUiScale)
-                }
-            )
-            if (settings.uiScale != 1.0f) {
-                FlamingoDivider()
-                SettingsNavigationRow(
-                    title = stringResource(id = R.string.settings_performance_ui_scale_reset),
-                    accentTitle = true,
-                    onClick = { viewModel.setUiScale(1.0f) }
-                )
-            }
-        }
-        SettingsSectionFooter(stringResource(id = R.string.settings_performance_ui_scale_desc))
-
-        SettingsGroupSpacer()
-        FlamingoGroupedCard {
-            SettingsSwitchRow(
-                title = stringResource(id = R.string.settings_performance_ui_nowplaying_show_volume_bar),
-                checked = settings.nowPlayingShowVolumeBar,
-                onCheckedChange = viewModel::setShowVolumeBar
-            )
-            FlamingoDivider()
-            SettingsSwitchRow(
-                title = stringResource(id = R.string.settings_performance_ui_fullscreen_cover),
-                checked = settings.fullScreenStaticCover,
-                onCheckedChange = viewModel::setFullScreenStaticCover
-            )
-            FlamingoDivider()
-            SettingsSwitchRow(
-                title = stringResource(id = R.string.settings_performance_ui_nowplaying_background_effect),
-                checked = settings.nowPlayingBackgroundEffect,
-                onCheckedChange = viewModel::setBackgroundEffect
-            )
-        }
-        SettingsGroupSpacer(24.dp)
     }
 
     if (showCornerSheet) {

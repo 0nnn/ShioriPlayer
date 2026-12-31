@@ -42,6 +42,9 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings
+    val tracks = musicRepository.tracks
+    val albums = musicRepository.albums
+    val artists = musicRepository.artists
     val folders: StateFlow<List<Folder>> = musicRepository.folders
     val isScanning: StateFlow<Boolean> = musicRepository.isScanning
     val lyriconConnected: StateFlow<Boolean> = playbackController.lyriconConnected

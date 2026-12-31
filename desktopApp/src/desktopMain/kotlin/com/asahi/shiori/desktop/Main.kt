@@ -16,11 +16,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.Density
+import com.asahi.shiori.ui.settings.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,7 +53,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -289,7 +294,7 @@ fun ShioriDesktopApp(
     }
 
     LaunchedEffect(Unit) {
-        libraryRepo.refreshLibrary()
+        libraryRepo.initializeLibrary()
     }
 
     val platformHost = remember(isFullscreen, onToggleFullscreen) {
@@ -330,37 +335,46 @@ fun ShioriDesktopApp(
         LocalShioriPlatformHost provides platformHost
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            ShioriWorkspaceScreen(
-                playbackPort = playbackController,
-                libraryPort = libraryRepo,
-                settingsPort = settingsStore,
-                language = language,
-                errorBanner = lastError,
-                showVolumeSlider = true,
-                emptyState = {
-                    DesktopEmptyLibraryCard(onAddFolder = pickFolderAction)
-                },
-                settingsContent = {
-                    DesktopSettingsPane(
-                        settings = appSettings,
-                        language = language,
-                        musicFolders = persistedConfig.musicFolders,
-                        backendLabel = playbackController.backendLabel,
-                        onSelectTheme = { mode ->
-                            scope.launch { settingsStore.update { it.copy(themeMode = mode) } }
-                        },
-                        onSelectLanguage = { lang ->
-                            scope.launch { settingsStore.updateConfig { it.copy(appLanguage = lang.tag) } }
-                        },
-                        onUpdateSettings = { transform ->
-                            scope.launch { settingsStore.update(transform) }
-                        },
-                        onAddFolder = pickFolderAction,
-                        onRemoveFolder = { path -> scope.launch { libraryRepo.removeMusicFolder(path) } },
-                        onRescan = { scope.launch { libraryRepo.refreshLibrary() } }
-                    )
-                }
-            )
+            val base = LocalDensity.current
+            val scaled = Density(base.density * appSettings.uiScale.coerceIn(0.8f, 1.25f), base.fontScale)
+            CompositionLocalProvider(LocalDensity provides scaled) {
+                ShioriWorkspaceScreen(
+                    playbackPort = playbackController,
+                    libraryPort = libraryRepo,
+                    settingsPort = settingsStore,
+                    language = language,
+                    errorBanner = lastError,
+                    showVolumeSlider = true,
+                    emptyState = {
+                        DesktopEmptyLibraryCard(onAddFolder = pickFolderAction)
+                    },
+                    settingsContent = {
+                        DesktopSettingsPane(
+                            settings = appSettings,
+                            language = language,
+                            musicFolders = persistedConfig.musicFolders,
+                            backendLabel = playbackController.backendLabel,
+                            library = libraryRepo,
+                            onSelectLanguage = { lang ->
+                                scope.launch { settingsStore.updateConfig { it.copy(appLanguage = lang.tag) } }
+                            },
+                            onUpdateSettings = { transform ->
+                                scope.launch {
+                                    val previous = settingsStore.settings.value
+                                    settingsStore.update(transform)
+                                    val next = settingsStore.settings.value
+                                    if (previous.excludeUnderOneMinute != next.excludeUnderOneMinute ||
+                                        previous.readEmbeddedCover != next.readEmbeddedCover
+                                    ) libraryRepo.refreshLibrary()
+                                }
+                            },
+                            onAddFolder = pickFolderAction,
+                            onRemoveFolder = { path -> scope.launch { libraryRepo.removeMusicFolder(path) } },
+                            onRescan = { scope.launch { libraryRepo.refreshLibrary() } }
+                        )
+                    }
+                )
+            }
 
             AnimatedVisibility(
                 visible = toastMessage != null,
@@ -395,7 +409,7 @@ private fun DesktopSettingsPane(
     language: ShioriLanguage,
     musicFolders: List<String>,
     backendLabel: String,
-    onSelectTheme: (ThemeMode) -> Unit,
+    library: DesktopLibraryRepository,
     onSelectLanguage: (ShioriLanguage) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onAddFolder: () -> Unit,
@@ -405,194 +419,160 @@ private fun DesktopSettingsPane(
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 28.dp, end = 28.dp, top = 4.dp, bottom = 132.dp)
-    ) {
+    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    val scope = rememberCoroutineScope()
+    AnimatedContent(targetState = page, label = "settings_page") { target ->
         Column(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 132.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Appearance
-            SettingsSectionLabel(strings.settingsAppearance)
-            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(strings.settingsTheme, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            ThemeMode.AUTO to strings.themeAuto,
-                            ThemeMode.LIGHT to strings.themeLight,
-                            ThemeMode.DARK to strings.themeDark
-                        ).forEach { (mode, label) ->
-                            DesktopActionChip(
-                                label = label,
-                                emphasized = settings.themeMode == mode,
-                                onClick = { onSelectTheme(mode) }
-                            )
-                        }
+            Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                if (target != null) {
+                    val title = when (target) {
+                        SettingsPage.LIBRARY -> strings.settingsOverview
+                        SettingsPage.APPEARANCE -> strings.settingsAppearance
+                        SettingsPage.ABOUT -> strings.settingsAbout
                     }
+                    SettingsPageHeader(title) { page = null }
                 }
-                FlamingoDivider(startIndent = 18.dp)
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(strings.settingsLanguage, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            ShioriLanguage.AUTO to strings.languageAuto,
-                            ShioriLanguage.ZH_CN to "简体中文",
-                            ShioriLanguage.ZH_TW to "繁體中文",
-                            ShioriLanguage.JA to "日本語",
-                            ShioriLanguage.EN to "English"
-                        ).forEach { (lang, label) ->
-                            DesktopActionChip(
-                                label = label,
-                                emphasized = language == lang,
-                                onClick = { onSelectLanguage(lang) }
-                            )
-                        }
+                when (target) {
+                    null -> SettingsRootContent(null, { page = it }) {
+                        SettingsGroupSpacer()
+                        LegacyPlaybackSettings(settings, backendLabel, onUpdateSettings)
                     }
-                }
-            }
-
-            // Library
-            SettingsSectionLabel(strings.settingsLibrary)
-            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${strings.settingsMusicFolders} (${musicFolders.size})",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.onBackground
+                    SettingsPage.APPEARANCE -> UiSettingsContent(
+                        settings, PlatformSettingsCapabilities(), language, onSelectLanguage,
+                        onTheme = { mode -> onUpdateSettings { it.copy(themeMode = mode) } },
+                        onScale = { scale -> onUpdateSettings { it.copy(uiScale = scale) } },
+                        onVolume = { show -> onUpdateSettings { it.copy(nowPlayingShowVolumeBar = show) } },
+                        onStatic = { enable -> onUpdateSettings { it.copy(fullScreenStaticCover = enable) } },
+                        onMotion = { enable -> onUpdateSettings { it.copy(nowPlayingBackgroundEffect = enable) } }
+                    )
+                    SettingsPage.LIBRARY -> {
+                        val tracks by library.tracks.collectAsState()
+                        val albums by library.albums.collectAsState()
+                        val artists by library.artists.collectAsState()
+                        val folders by library.folders.collectAsState()
+                        val scanning by library.isScanning.collectAsState()
+                        LibraryOverviewContent(
+                            settings, tracks.size, albums.size, artists.size, folders, scanning,
+                            onRefreshEveryTime = { value -> onUpdateSettings { it.copy(refreshEveryTime = value) } },
+                            onExcludeShort = { value -> onUpdateSettings { it.copy(excludeUnderOneMinute = value) } },
+                            onEmbeddedCover = { value -> onUpdateSettings { it.copy(readEmbeddedCover = value) } },
+                            onRescan = onRescan,
+                            onSetHidden = { path, hidden -> scope.launch { library.setFolderHidden(path, hidden) } },
+                            roots = musicFolders, onAdd = onAddFolder, onRemove = onRemoveFolder
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DesktopActionChip(label = strings.actionRescan, onClick = onRescan)
-                            DesktopActionChip(label = strings.actionAddFolder, emphasized = true, onClick = onAddFolder)
-                        }
                     }
-                    if (musicFolders.isEmpty()) {
-                        Text(
-                            text = strings.settingsNoFoldersHint,
-                            fontSize = 13.sp,
-                            color = colors.textSecondary
-                        )
-                    } else {
-                        musicFolders.forEach { folderPath ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = folderPath,
-                                    fontSize = 13.5.sp,
-                                    color = colors.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                DesktopActionChip(label = strings.actionRemove, onClick = { onRemoveFolder(folderPath) })
+                    SettingsPage.ABOUT -> {
+                        val handler = LocalUriHandler.current
+                        val icon = remember { loadDesktopWindowIcon() }
+                        AboutContent(
+                            version = "1.2.0",
+                            platform = System.getProperty("os.name") + " · JVM " + System.getProperty("java.version"),
+                            engine = backendLabel,
+                            onOpenUrl = { runCatching { handler.openUri(it) } },
+                            header = {
+                                Column(Modifier.fillMaxWidth().padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (icon != null) Image(icon, strings.appName, Modifier.size(78.dp))
+                                    Text(strings.appName, color = colors.onBackground, fontSize = 22.sp)
+                                }
                             }
-                        }
+                        )
                     }
                 }
-                FlamingoDivider(startIndent = 18.dp)
-                SettingsToggleRow(
-                    title = strings.settingsExcludeShort,
-                    checked = settings.excludeUnderOneMinute,
-                    onCheckedChange = { enabled ->
-                        onUpdateSettings { it.copy(excludeUnderOneMinute = enabled) }
-                        onRescan()
-                    }
-                )
             }
+        }
+    }
+}
 
-            // Lyrics
-            SettingsSectionLabel(strings.settingsLyrics)
-            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                SettingsToggleRow(
-                    title = strings.settingsShowTranslation,
-                    checked = settings.nowPlayingTranslation,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(nowPlayingTranslation = v) } }
-                )
-                FlamingoDivider(startIndent = 18.dp)
-                SettingsToggleRow(
-                    title = strings.settingsShowRuby,
-                    checked = settings.lyricFuriganaEnabled,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFuriganaEnabled = v) } }
-                )
-                FlamingoDivider(startIndent = 18.dp)
-                SettingsToggleRow(
-                    title = strings.settingsCleanRedundantRuby,
-                    checked = settings.lyricCleanRedundantRuby,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(lyricCleanRedundantRuby = v) } }
-                )
-                FlamingoDivider(startIndent = 18.dp)
-                SettingsToggleRow(
-                    title = strings.settingsVerticalCjk,
-                    checked = settings.landscapeVerticalCjkEnabled,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = v) } }
-                )
-                FlamingoDivider(startIndent = 18.dp)
-                SettingsToggleRow(
-                    title = strings.settingsFilterCredits,
-                    checked = settings.lyricFilterCredits,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFilterCredits = v) } }
-                )
-                FlamingoDivider(startIndent = 18.dp)
-                SettingsToggleRow(
-                    title = strings.settingsEmbeddedLyricsFirst,
-                    checked = settings.embeddedLyricsFirst,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(embeddedLyricsFirst = v) } }
-                )
-            }
+@Composable
+private fun LegacyPlaybackSettings(
+    settings: AppSettings,
+    backendLabel: String,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
+) {
+    val colors = FlamingoTheme.colors
+    val strings = LocalShioriStrings.current
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        // Lyrics
+        SettingsSectionLabel(strings.settingsLyrics)
+        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+            SettingsToggleRow(
+                title = strings.settingsShowTranslation,
+                checked = settings.nowPlayingTranslation,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(nowPlayingTranslation = v) } }
+            )
+            FlamingoDivider(startIndent = 18.dp)
+            SettingsToggleRow(
+                title = strings.settingsShowRuby,
+                checked = settings.lyricFuriganaEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFuriganaEnabled = v) } }
+            )
+            FlamingoDivider(startIndent = 18.dp)
+            SettingsToggleRow(
+                title = strings.settingsCleanRedundantRuby,
+                checked = settings.lyricCleanRedundantRuby,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(lyricCleanRedundantRuby = v) } }
+            )
+            FlamingoDivider(startIndent = 18.dp)
+            SettingsToggleRow(
+                title = strings.settingsVerticalCjk,
+                checked = settings.landscapeVerticalCjkEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = v) } }
+            )
+            FlamingoDivider(startIndent = 18.dp)
+            SettingsToggleRow(
+                title = strings.settingsFilterCredits,
+                checked = settings.lyricFilterCredits,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFilterCredits = v) } }
+            )
+            FlamingoDivider(startIndent = 18.dp)
+            SettingsToggleRow(
+                title = strings.settingsEmbeddedLyricsFirst,
+                checked = settings.embeddedLyricsFirst,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(embeddedLyricsFirst = v) } }
+            )
+        }
 
-            // Audio
-            SettingsSectionLabel(strings.settingsAudio)
-            FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(strings.settingsReplayGain, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            ReplayGainMode.OFF to strings.replayGainOff,
-                            ReplayGainMode.TRACK to strings.replayGainTrack,
-                            ReplayGainMode.ALBUM to strings.replayGainAlbum,
-                            ReplayGainMode.AUTO to strings.replayGainAuto
-                        ).forEach { (mode, label) ->
-                            DesktopActionChip(
-                                label = label,
-                                emphasized = settings.replayGainMode == mode,
-                                onClick = { onUpdateSettings { it.copy(replayGainMode = mode) } }
-                            )
-                        }
+        // Audio
+        SettingsSectionLabel(strings.settingsAudio)
+        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(strings.settingsReplayGain, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        ReplayGainMode.OFF to strings.replayGainOff,
+                        ReplayGainMode.TRACK to strings.replayGainTrack,
+                        ReplayGainMode.ALBUM to strings.replayGainAlbum,
+                        ReplayGainMode.AUTO to strings.replayGainAuto
+                    ).forEach { (mode, label) ->
+                        DesktopActionChip(
+                            label = label,
+                            emphasized = settings.replayGainMode == mode,
+                            onClick = { onUpdateSettings { it.copy(replayGainMode = mode) } }
+                        )
                     }
                 }
-                FlamingoDivider(startIndent = 18.dp)
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = strings.settingsAudioBackend,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onBackground
-                    )
-                    Text(
-                        text = backendLabel,
-                        fontSize = 13.sp,
-                        color = colors.textSecondary
-                    )
-                }
+            }
+            FlamingoDivider(startIndent = 18.dp)
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = strings.settingsAudioBackend,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onBackground
+                )
+                Text(
+                    text = backendLabel,
+                    fontSize = 13.sp,
+                    color = colors.textSecondary
+                )
             }
         }
     }
