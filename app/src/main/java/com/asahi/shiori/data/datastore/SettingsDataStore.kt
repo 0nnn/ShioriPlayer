@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.asahi.shiori.domain.model.AiTargetLanguage
+import com.asahi.shiori.lyrics.ai.AiApiConfig
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.CodecMode
 import com.asahi.shiori.domain.model.FluidQuality
@@ -292,8 +293,12 @@ class SettingsDataStore @Inject constructor(
     suspend fun setLyricFuriganaEnabled(v: Boolean) { dataStore.edit { it[Keys.LYRIC_FURIGANA_ENABLED] = v } }
     suspend fun setLyricCleanRedundantRuby(v: Boolean) { dataStore.edit { it[Keys.LYRIC_CLEAN_REDUNDANT_RUBY] = v } }
     suspend fun setOnlineRubyDictEnabled(v: Boolean) { dataStore.edit { it[Keys.ONLINE_RUBY_DICT_ENABLED] = v } }
-    suspend fun setRubyDictRepoUrl(v: String) { dataStore.edit { it[Keys.RUBY_DICT_REPO_URL] = v } }
-    suspend fun setRubyDictApiUrl(v: String) { dataStore.edit { it[Keys.RUBY_DICT_API_URL] = v } }
+    suspend fun setRubySource(repo: String, api: String) {
+        dataStore.edit {
+            it[Keys.RUBY_DICT_REPO_URL] = repo
+            it[Keys.RUBY_DICT_API_URL] = api
+        }
+    }
     suspend fun setEmbeddedLyricsFirst(v: Boolean) { dataStore.edit { it[Keys.EMBEDDED_LYRICS_FIRST] = v } }
     suspend fun setLyricFilterCredits(v: Boolean) { dataStore.edit { it[Keys.LYRIC_FILTER_CREDITS] = v } }
     suspend fun setTrackLyricOffsetMs(trackUri: String, offsetMs: Int) {
@@ -369,8 +374,12 @@ class SettingsDataStore @Inject constructor(
     suspend fun setLandscapePhoneImmersiveEnabled(v: Boolean) { dataStore.edit { it[Keys.LANDSCAPE_PHONE_IMMERSIVE_ENABLED] = v } }
     suspend fun setLandscapeImmersiveStatusInfoEnabled(v: Boolean) { dataStore.edit { it[Keys.LANDSCAPE_IMMERSIVE_STATUS_INFO] = v } }
     suspend fun setAiAutoTranslateEnabled(v: Boolean) { dataStore.edit { it[Keys.AI_AUTO_TRANSLATE_ENABLED] = v } }
-    suspend fun setAiApiBaseUrl(v: String) { dataStore.edit { it[Keys.AI_API_BASE_URL] = v } }
-    suspend fun setAiApiKey(v: String) { dataStore.edit { it[Keys.AI_API_KEY] = v } }
-    suspend fun setAiModel(v: String) { dataStore.edit { it[Keys.AI_MODEL] = v } }
+    suspend fun setAiConfig(config: AiApiConfig) {
+        dataStore.edit {
+            it[Keys.AI_API_BASE_URL] = config.baseUrl
+            it[Keys.AI_API_KEY] = config.apiKey
+            it[Keys.AI_MODEL] = config.model
+        }
+    }
     suspend fun setAiTargetLanguage(lang: AiTargetLanguage) { dataStore.edit { it[Keys.AI_TARGET_LANGUAGE] = lang.name } }
 }

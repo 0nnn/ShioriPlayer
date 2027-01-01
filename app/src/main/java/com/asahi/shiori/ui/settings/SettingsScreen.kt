@@ -74,6 +74,7 @@ fun SettingsScreen(
         SettingsRootContent(
             selected = if (!useTwoPane) null else when (selectedPane) {
                 SettingsDetailPane.LIBRARY_OVERVIEW -> SettingsPage.LIBRARY
+                SettingsDetailPane.AI_ANNOTATIONS -> SettingsPage.TRANSLATION
                 SettingsDetailPane.LYRICS -> SettingsPage.LYRICS
                 SettingsDetailPane.UI -> SettingsPage.APPEARANCE
                 SettingsDetailPane.ABOUT -> SettingsPage.ABOUT
@@ -83,6 +84,7 @@ fun SettingsScreen(
                 when (page) {
                     SettingsPage.LIBRARY -> openDetail(SettingsDetailPane.LIBRARY_OVERVIEW, AppDestination.LibraryOverview)
                     SettingsPage.APPEARANCE -> openDetail(SettingsDetailPane.UI, AppDestination.UiSettings)
+                    SettingsPage.TRANSLATION -> openDetail(SettingsDetailPane.AI_ANNOTATIONS, AppDestination.AutoFuriganaSettings)
                     SettingsPage.LYRICS -> openDetail(SettingsDetailPane.LYRICS, AppDestination.LyricSettings)
                     SettingsPage.ABOUT -> openDetail(SettingsDetailPane.ABOUT, AppDestination.About)
                 }
@@ -177,12 +179,6 @@ fun SettingsScreen(
                     title = stringResource(id = R.string.settings_exp_vocal_title),
                     selected = useTwoPane && selectedPane == SettingsDetailPane.VOCAL_SEPARATION,
                     onClick = { openDetail(SettingsDetailPane.VOCAL_SEPARATION, AppDestination.VocalSeparationSettings) }
-                )
-                FlamingoDivider()
-                SettingsNavigationRow(
-                    title = stringResource(id = R.string.settings_exp_auto_furigana_title),
-                    selected = useTwoPane && selectedPane == SettingsDetailPane.AI_ANNOTATIONS,
-                    onClick = { openDetail(SettingsDetailPane.AI_ANNOTATIONS, AppDestination.AutoFuriganaSettings) }
                 )
                 FlamingoDivider()
                 SettingsSwitchRow(

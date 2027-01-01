@@ -18,7 +18,6 @@ import com.asahi.shiori.lyrics.ai.AiApiConfig
 import com.asahi.shiori.lyrics.ai.AiConnectionTestResult
 import com.asahi.shiori.lyrics.ai.AiTranslationCache
 import com.asahi.shiori.lyrics.ai.AiTranslationService
-import com.asahi.shiori.lyrics.ruby.DEFAULT_RUBY_DICT_REPO_URL
 import com.asahi.shiori.lyrics.ruby.RubyDictCacheInfo
 import com.asahi.shiori.lyrics.ruby.RubyDictRepository
 import com.asahi.shiori.playback.PlaybackController
@@ -50,7 +49,10 @@ class SettingsViewModel @Inject constructor(
     val lyriconConnected: StateFlow<Boolean> = playbackController.lyriconConnected
     val rubyDictCacheInfo: StateFlow<RubyDictCacheInfo> = rubyDictRepository.cacheInfo
 
+    val translationCount = aiTranslationCache.entryCount
+
     init {
+        viewModelScope.launch { aiTranslationCache.loadLocalStats() }
         viewModelScope.launch { rubyDictRepository.loadLocalStats() }
     }
 
@@ -110,20 +112,11 @@ class SettingsViewModel @Inject constructor(
     fun setLyricBlurEffect(v: Boolean) { viewModelScope.launch { settingsRepository.setLyricBlurEffect(v) } }
     fun setLyricFuriganaEnabled(v: Boolean) { viewModelScope.launch { settingsRepository.setLyricFuriganaEnabled(v) } }
     fun setOnlineRubyDictEnabled(v: Boolean) { viewModelScope.launch { settingsRepository.setOnlineRubyDictEnabled(v) } }
-    fun setRubyDictRepoUrl(v: String) {
-        viewModelScope.launch {
-            settingsRepository.setRubyDictRepoUrl(v.trim().ifEmpty { DEFAULT_RUBY_DICT_REPO_URL })
-        }
+    fun setRubySource(repo: String, api: String) {
+        viewModelScope.launch { settingsRepository.setRubySource(repo, api) }
     }
-    fun setRubyDictApiUrl(v: String) {
-        viewModelScope.launch { settingsRepository.setRubyDictApiUrl(v.trim()) }
-    }
-    fun clearRubyDictCache(onCleared: () -> Unit) {
-        viewModelScope.launch {
-            rubyDictRepository.clearCache()
-            playbackController.reloadCurrentLyrics()
-            onCleared()
-        }
+    fun clearRubyDictCache() {
+        viewModelScope.launch { rubyDictRepository.clearCache() }
     }
     fun setEmbeddedLyricsFirst(v: Boolean) { viewModelScope.launch { settingsRepository.setEmbeddedLyricsFirst(v) } }
     fun setLyricFilterCredits(v: Boolean) { viewModelScope.launch { settingsRepository.setLyricFilterCredits(v) } }
@@ -201,33 +194,19 @@ class SettingsViewModel @Inject constructor(
     fun setAiAutoTranslateEnabled(v: Boolean) {
         viewModelScope.launch { settingsRepository.setAiAutoTranslateEnabled(v) }
     }
-    fun setAiApiBaseUrl(v: String) {
-        viewModelScope.launch { settingsRepository.setAiApiBaseUrl(v.trim()) }
-    }
-    fun setAiApiKey(v: String) {
-        viewModelScope.launch { settingsRepository.setAiApiKey(v.trim()) }
-    }
-    fun setAiModel(v: String) {
-        viewModelScope.launch { settingsRepository.setAiModel(v.trim()) }
+    fun setAiConfig(config: AiApiConfig) {
+        viewModelScope.launch { settingsRepository.setAiConfig(config) }
     }
     fun setAiTargetLanguage(lang: AiTargetLanguage) {
         viewModelScope.launch { settingsRepository.setAiTargetLanguage(lang) }
     }
-    fun testAiConnection(config: AiApiConfig, onResult: (AiConnectionTestResult) -> Unit) {
+    suspend fun testAiConnection(config: AiApiConfig): AiConnectionTestResult =
+        aiTranslationService.testConnection(config)
+
+    fun clearAiTranslationCache() {
         viewModelScope.launch {
-            val result = withContext(ioDispatcher) {
-                aiTranslationService.testConnection(config)
-            }
-            onResult(result)
-        }
-    }
-    fun clearAiTranslationCache(onCleared: (Int) -> Unit) {
-        viewModelScope.launch {
-            val removed = withContext(ioDispatcher) {
-                aiTranslationCache.clearAll()
-            }
-            playbackController.clearAutoTranslationSessionAndReload()
-            onCleared(removed)
+            withContext(ioDispatcher) { aiTranslationCache.clearAll() }
+            playbackController.clearAutoTranslationSession()
         }
     }
 }

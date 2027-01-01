@@ -16,18 +16,17 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.resume
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-
-data class AiApiConfig(
-    val baseUrl: String,
-    val apiKey: String,
-    val model: String
-)
 
 data class AiTranslationRequestItem(
     val id: Int,
@@ -39,16 +38,6 @@ data class AiTranslationResponseItem(
     val id: Int,
     val tran: String
 )
-
-enum class AiErrorCode {
-    NO_LYRICS,
-    API_KEY_MISSING,
-    INVALID_BASE_URL,
-    ALREADY_TRANSLATED,
-    REQUEST_FAILED,
-    HTTP_ERROR,
-    INVALID_RESPONSE
-}
 
 sealed interface AiParsedTranslateResult {
     data class Success(
@@ -62,15 +51,6 @@ sealed interface AiParsedTranslateResult {
         val detail: String? = null,
         val httpCode: Int? = null
     ) : AiParsedTranslateResult
-}
-
-sealed interface AiConnectionTestResult {
-    data class Success(val modelCount: Int, val sampleModels: List<String>) : AiConnectionTestResult
-    data class Failure(
-        val code: AiErrorCode,
-        val detail: String? = null,
-        val httpCode: Int? = null
-    ) : AiConnectionTestResult
 }
 
 /**
@@ -144,40 +124,55 @@ class AiTranslationService {
         return applyTranslationsToParsedLyrics(parsedLyrics, indexToTran)
     }
 
-    fun testConnection(config: AiApiConfig): AiConnectionTestResult {
-        val apiKey = config.apiKey.trim()
-        if (apiKey.isEmpty()) {
-            return AiConnectionTestResult.Failure(AiErrorCode.API_KEY_MISSING)
-        }
-        val modelsUrl = normalizeModelsUrl(config.baseUrl)
-            ?: return AiConnectionTestResult.Failure(AiErrorCode.INVALID_BASE_URL)
-
-        return try {
-            val conn = (URL(modelsUrl).openConnection() as HttpURLConnection).apply {
+    suspend fun testConnection(config: AiApiConfig): AiConnectionTestResult = withContext(Dispatchers.IO) {
+        val key = config.apiKey.trim()
+        if (key.isEmpty()) return@withContext AiConnectionTestResult.Failure(AiErrorCode.API_KEY_MISSING)
+        val endpoint = normalizeModelsUrl(config.baseUrl)
+            ?: return@withContext AiConnectionTestResult.Failure(AiErrorCode.INVALID_BASE_URL)
+        val connection = try {
+            (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 15_000
                 readTimeout = 20_000
-                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Authorization", "Bearer $key")
                 setRequestProperty("Accept", "application/json")
             }
-            try {
-                val code = conn.responseCode
-                val body = readResponseBody(conn, code)
-                if (code !in 200..299) {
-                    val detail = extractApiErrorMessage(body)
-                    return AiConnectionTestResult.Failure(AiErrorCode.HTTP_ERROR, detail = detail, httpCode = code)
-                }
-                val models = parseModelIds(body)
-                AiConnectionTestResult.Success(
-                    modelCount = models.size,
-                    sampleModels = models.take(8)
-                )
-            } finally {
-                conn.disconnect()
-            }
-        } catch (e: Exception) {
-            AiConnectionTestResult.Failure(AiErrorCode.REQUEST_FAILED, detail = e.message)
+        } catch (_: Exception) {
+            return@withContext AiConnectionTestResult.Failure(AiErrorCode.INVALID_BASE_URL)
         }
+        suspendCancellableCoroutine { continuation ->
+            // Cancellation can originate on the UI thread. Disconnect the blocking read on IO.
+            continuation.invokeOnCancellation {
+                Dispatchers.IO.dispatch(EmptyCoroutineContext) { connection.disconnect() }
+            }
+            if (!continuation.isActive) return@suspendCancellableCoroutine
+            val result = try {
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    AiConnectionTestResult.Failure(AiErrorCode.HTTP_ERROR, httpCode = code)
+                } else {
+                    modelListResult(readResponseBody(connection, code), key)
+                }
+            } catch (_: Exception) {
+                AiConnectionTestResult.Failure(AiErrorCode.REQUEST_FAILED)
+            } finally {
+                connection.disconnect()
+            }
+            continuation.resume(result)
+        }
+    }
+
+    internal fun modelListResult(body: String, key: String): AiConnectionTestResult {
+        val invalid = AiConnectionTestResult.Failure(AiErrorCode.INVALID_RESPONSE)
+        val data = runCatching { json.parseToJsonElement(body).jsonObject["data"] as? JsonArray }
+            .getOrNull() ?: return invalid
+        val ids = data.mapNotNull {
+            val id = (it as? JsonObject)?.get("id") as? JsonPrimitive
+            id?.takeIf { value -> value.isString }?.content?.trim()?.takeIf(String::isNotEmpty)
+        }
+        if (data.isNotEmpty() && ids.isEmpty()) return invalid
+        return AiConnectionTestResult.Success(ids.size, ids.filterNot { it.contains(key) }.take(8))
     }
 
     private sealed interface InternalCallResult {
@@ -370,16 +365,6 @@ class AiTranslationService {
             errObj?.get("message")?.jsonPrimitive?.contentOrNull
                 ?: root["message"]?.jsonPrimitive?.contentOrNull
         }.getOrNull()?.take(180)
-    }
-
-    private fun parseModelIds(responseBody: String): List<String> {
-        return runCatching {
-            val root = json.parseToJsonElement(responseBody).jsonObject
-            val data = root["data"]?.jsonArray ?: return emptyList()
-            data.mapNotNull { item ->
-                (item as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull?.trim()
-            }.filter { it.isNotEmpty() }
-        }.getOrDefault(emptyList())
     }
 
     internal fun buildCompactUserPayload(items: List<AiTranslationRequestItem>): String {

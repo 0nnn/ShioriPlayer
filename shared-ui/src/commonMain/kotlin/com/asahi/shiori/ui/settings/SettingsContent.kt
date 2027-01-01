@@ -17,7 +17,7 @@ import com.asahi.shiori.ui.strings.ShioriLanguage
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import kotlin.math.roundToInt
 
-enum class SettingsPage { LIBRARY, APPEARANCE, LYRICS, ABOUT }
+enum class SettingsPage { LIBRARY, APPEARANCE, LYRICS, TRANSLATION, ABOUT }
 
 data class PlatformSettingsCapabilities(
     val haptics: Boolean = false,
@@ -43,6 +43,10 @@ fun SettingsRootContent(
         FlamingoDivider()
         SettingsNavigationRow(s.settingsLyrics, selected = selected == SettingsPage.LYRICS) {
             onNavigate(SettingsPage.LYRICS)
+        }
+        FlamingoDivider()
+        SettingsNavigationRow(s.lyricServices.translation, selected = selected == SettingsPage.TRANSLATION) {
+            onNavigate(SettingsPage.TRANSLATION)
         }
     }
     platformExtraEntries()

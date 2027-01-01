@@ -1,6 +1,10 @@
 package com.asahi.shiori.lyrics.ai
 
 import com.asahi.shiori.domain.model.AiTargetLanguage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -62,6 +66,19 @@ class AiTranslationCache(
         }.getOrNull()
     }
 
+    private val count = MutableStateFlow(0)
+    val entryCount = count.asStateFlow()
+    private val entryName = Regex("[0-9a-f]{64}\\.json")
+
+    private fun entries() = cacheDir.listFiles { file ->
+        file.isFile && entryName.matches(file.name)
+    }.orEmpty()
+
+    suspend fun loadLocalStats() = withContext(Dispatchers.IO) {
+        synchronized(this@AiTranslationCache) { count.value = entries().size }
+    }
+
+    @Synchronized
     fun put(
         trackUri: String,
         targetLanguage: AiTargetLanguage,
@@ -78,18 +95,17 @@ class AiTranslationCache(
                     }
                 })
             }.toString()
-            cacheFile(trackUri, targetLanguage).writeText(payload, Charsets.UTF_8)
+            val file = cacheFile(trackUri, targetLanguage)
+            val isNew = !file.exists()
+            file.writeText(payload, Charsets.UTF_8)
+            if (isNew) count.value++
         }
     }
 
+    @Synchronized
     fun clearAll(): Int {
-        return runCatching {
-            val files = cacheDir.listFiles() ?: return 0
-            var deleted = 0
-            for (f in files) {
-                if (f.isFile && f.delete()) deleted++
-            }
-            deleted
-        }.getOrDefault(0)
+        val removed = entries().count { it.delete() }
+        count.value = entries().size
+        return removed
     }
 }

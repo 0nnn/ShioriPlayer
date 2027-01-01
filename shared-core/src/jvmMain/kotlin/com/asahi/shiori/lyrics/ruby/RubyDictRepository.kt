@@ -71,7 +71,7 @@ class RubyDictRepository(
                 File(cacheRoot, "index.meta").delete()
                 songsCacheDir.listFiles()?.forEach { it.delete() }
             }
-            _cacheInfo.value = RubyDictCacheInfo(cachedSongCount = 0)
+            updateCachedSongCount()
         }
     }
 

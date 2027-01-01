@@ -285,9 +285,8 @@ class PlaybackController @Inject constructor(
         loadTrackExtras(track, clearLyricCache = true)
     }
 
-    fun clearAutoTranslationSessionAndReload() {
+    fun clearAutoTranslationSession() {
         trackLyricsCoordinator.clearAutoTranslationAttempts()
-        reloadCurrentLyrics()
     }
 
     fun sendLyriconDebugText(text: String) = trackLyricsCoordinator.sendLyriconDebugText(text)

@@ -263,6 +263,9 @@ fun main() = application {
             settingsStore = settingsStore,
             libraryRepo = libraryRepo,
             playbackController = playbackController,
+            rubyDictRepository = rubyDictRepository,
+            aiTranslationCache = aiTranslationCache,
+            aiTranslationService = aiTranslationService,
             isFullscreen = fullscreenController.isFullscreen,
             onToggleFullscreen = { fullscreenController.toggleFullscreen(window, useDark) }
         )
@@ -274,6 +277,9 @@ fun ShioriDesktopApp(
     settingsStore: DesktopSettingsStore,
     libraryRepo: DesktopLibraryRepository,
     playbackController: DesktopPlaybackController,
+    rubyDictRepository: RubyDictRepository,
+    aiTranslationCache: AiTranslationCache,
+    aiTranslationService: AiTranslationService,
     isFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {}
 ) {
@@ -355,6 +361,10 @@ fun ShioriDesktopApp(
                             musicFolders = persistedConfig.musicFolders,
                             backendLabel = playbackController.backendLabel,
                             library = libraryRepo,
+                            dictionary = rubyDictRepository,
+                            translations = aiTranslationCache,
+                            service = aiTranslationService,
+                            clearTranslationSession = playbackController::clearAutoTranslationSession,
                             onSelectLanguage = { lang ->
                                 scope.launch { settingsStore.updateConfig { it.copy(appLanguage = lang.tag) } }
                             },
@@ -410,6 +420,10 @@ private fun DesktopSettingsPane(
     musicFolders: List<String>,
     backendLabel: String,
     library: DesktopLibraryRepository,
+    dictionary: RubyDictRepository,
+    translations: AiTranslationCache,
+    service: AiTranslationService,
+    clearTranslationSession: () -> Unit,
     onSelectLanguage: (ShioriLanguage) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onAddFolder: () -> Unit,
@@ -432,6 +446,7 @@ private fun DesktopSettingsPane(
                     val title = when (target) {
                         SettingsPage.LIBRARY -> strings.settingsOverview
                         SettingsPage.APPEARANCE -> strings.settingsAppearance
+                        SettingsPage.TRANSLATION -> strings.lyricServices.translation
                         SettingsPage.LYRICS -> strings.settingsLyrics
                         SettingsPage.ABOUT -> strings.settingsAbout
                     }
@@ -442,20 +457,55 @@ private fun DesktopSettingsPane(
                         SettingsGroupSpacer()
                         LegacyPlaybackSettings(settings, backendLabel, onUpdateSettings)
                     }
-                    SettingsPage.LYRICS -> LyricSettingsContent(
-                        settings = settings,
-                        onLyricFontSizeSp = { v -> onUpdateSettings { it.copy(lyricFontSizeSp = v) } },
-                        onLyricWeight = { v -> onUpdateSettings { it.copy(lyricWeight = v) } },
-                        onLyricLineBalance = { v -> onUpdateSettings { it.copy(lyricLineBalance = v) } },
-                        onLyricBlurEffect = { v -> onUpdateSettings { it.copy(lyricBlurEffect = v) } },
-                        onNowPlayingTranslation = { v -> onUpdateSettings { it.copy(nowPlayingTranslation = v) } },
-                        onLyricFuriganaEnabled = { v -> onUpdateSettings { it.copy(lyricFuriganaEnabled = v) } },
-                        onLyricCleanRedundantRuby = { v -> onUpdateSettings { it.copy(lyricCleanRedundantRuby = v) } },
-                        onEmbeddedLyricsFirst = { v -> onUpdateSettings { it.copy(embeddedLyricsFirst = v) } },
-                        onLyricFilterCredits = { v -> onUpdateSettings { it.copy(lyricFilterCredits = v) } },
-                        onLandscapeVerticalCjkEnabled = { v -> onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = v) } },
-                        onReset = { onUpdateSettings { it.resetLyricSettings() } }
-                    )
+                    SettingsPage.TRANSLATION -> {
+                        LaunchedEffect(translations) { translations.loadLocalStats() }
+                        val count by translations.entryCount.collectAsState()
+                        TranslationSettingsContent(
+                            settings, count,
+                            onEnable = { v -> onUpdateSettings { it.copy(aiAutoTranslateEnabled = v) } },
+                            onTarget = { v -> onUpdateSettings { it.copy(aiTargetLanguage = v) } },
+                            onSave = { config ->
+                                onUpdateSettings {
+                                    it.copy(aiApiBaseUrl = config.baseUrl, aiApiKey = config.apiKey, aiModel = config.model)
+                                }
+                            },
+                            onTest = service::testConnection,
+                            onClear = {
+                                scope.launch {
+                                    kotlinx.coroutines.withContext(Dispatchers.IO) { translations.clearAll() }
+                                    clearTranslationSession()
+                                }
+                            }
+                        )
+                    }
+                    SettingsPage.LYRICS -> {
+                        LyricSettingsContent(
+                            settings = settings,
+                            onLyricFontSizeSp = { v -> onUpdateSettings { it.copy(lyricFontSizeSp = v) } },
+                            onLyricWeight = { v -> onUpdateSettings { it.copy(lyricWeight = v) } },
+                            onLyricLineBalance = { v -> onUpdateSettings { it.copy(lyricLineBalance = v) } },
+                            onLyricBlurEffect = { v -> onUpdateSettings { it.copy(lyricBlurEffect = v) } },
+                            onNowPlayingTranslation = { v -> onUpdateSettings { it.copy(nowPlayingTranslation = v) } },
+                            onLyricFuriganaEnabled = { v -> onUpdateSettings { it.copy(lyricFuriganaEnabled = v) } },
+                            onLyricCleanRedundantRuby = { v -> onUpdateSettings { it.copy(lyricCleanRedundantRuby = v) } },
+                            onEmbeddedLyricsFirst = { v -> onUpdateSettings { it.copy(embeddedLyricsFirst = v) } },
+                            onLyricFilterCredits = { v -> onUpdateSettings { it.copy(lyricFilterCredits = v) } },
+                            onLandscapeVerticalCjkEnabled = { v -> onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = v) } },
+                            onReset = { onUpdateSettings { it.resetLyricSettings() } }
+                        )
+                        LaunchedEffect(dictionary) { dictionary.loadLocalStats() }
+                        val info by dictionary.cacheInfo.collectAsState()
+                        val handler = LocalUriHandler.current
+                        RubyDictionaryContent(
+                            settings, info.cachedSongCount,
+                            onEnable = { v -> onUpdateSettings { it.copy(onlineRubyDictEnabled = v) } },
+                            onSource = { repo, api ->
+                                onUpdateSettings { it.copy(rubyDictRepoUrl = repo, rubyDictApiUrl = api) }
+                            },
+                            onClear = { scope.launch { dictionary.clearCache() } },
+                            onOpen = { url -> runCatching { handler.openUri(url) } }
+                        )
+                    }
                     SettingsPage.APPEARANCE -> UiSettingsContent(
                         settings, PlatformSettingsCapabilities(), language, onSelectLanguage,
                         onTheme = { mode -> onUpdateSettings { it.copy(themeMode = mode) } },

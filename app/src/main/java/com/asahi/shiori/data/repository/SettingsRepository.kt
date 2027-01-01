@@ -3,6 +3,7 @@ package com.asahi.shiori.data.repository
 import com.asahi.shiori.data.datastore.SettingsDataStore
 import com.asahi.shiori.di.ApplicationScope
 import com.asahi.shiori.domain.model.AiTargetLanguage
+import com.asahi.shiori.lyrics.ai.AiApiConfig
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.CodecMode
 import com.asahi.shiori.domain.model.FluidQuality
@@ -81,8 +82,7 @@ class SettingsRepository @Inject constructor(
     suspend fun setLyricFuriganaEnabled(v: Boolean) = dataStore.setLyricFuriganaEnabled(v)
     suspend fun setLyricCleanRedundantRuby(v: Boolean) = dataStore.setLyricCleanRedundantRuby(v)
     suspend fun setOnlineRubyDictEnabled(v: Boolean) = dataStore.setOnlineRubyDictEnabled(v)
-    suspend fun setRubyDictRepoUrl(v: String) = dataStore.setRubyDictRepoUrl(v)
-    suspend fun setRubyDictApiUrl(v: String) = dataStore.setRubyDictApiUrl(v)
+    suspend fun setRubySource(repo: String, api: String) = dataStore.setRubySource(repo, api)
     suspend fun setEmbeddedLyricsFirst(v: Boolean) = dataStore.setEmbeddedLyricsFirst(v)
     suspend fun setLyricFilterCredits(v: Boolean) = dataStore.setLyricFilterCredits(v)
     suspend fun setTrackLyricOffsetMs(trackUri: String, offsetMs: Int) = dataStore.setTrackLyricOffsetMs(trackUri, offsetMs)
@@ -123,8 +123,6 @@ class SettingsRepository @Inject constructor(
     suspend fun setLandscapePhoneImmersiveEnabled(v: Boolean) = dataStore.setLandscapePhoneImmersiveEnabled(v)
     suspend fun setLandscapeImmersiveStatusInfoEnabled(v: Boolean) = dataStore.setLandscapeImmersiveStatusInfoEnabled(v)
     suspend fun setAiAutoTranslateEnabled(v: Boolean) = dataStore.setAiAutoTranslateEnabled(v)
-    suspend fun setAiApiBaseUrl(v: String) = dataStore.setAiApiBaseUrl(v)
-    suspend fun setAiApiKey(v: String) = dataStore.setAiApiKey(v)
-    suspend fun setAiModel(v: String) = dataStore.setAiModel(v)
+    suspend fun setAiConfig(config: AiApiConfig) = dataStore.setAiConfig(config)
     suspend fun setAiTargetLanguage(lang: AiTargetLanguage) = dataStore.setAiTargetLanguage(lang)
 }

@@ -55,7 +55,11 @@ class DesktopPlaybackController(
     private var lyricsLoadJob: Job? = null
     private var rubyOverlayJob: Job? = null
     private var autoTranslateJob: Job? = null
-    private val autoTranslateAttemptedKeys = LinkedHashSet<String>()
+    private val autoTranslateAttemptedKeys = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+
+    fun clearAutoTranslationSession() {
+        autoTranslateAttemptedKeys.clear()
+    }
 
     private val _state = MutableStateFlow(
         SharedPlaybackState(
