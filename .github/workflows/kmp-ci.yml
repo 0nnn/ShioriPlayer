@@ -45,7 +45,19 @@ jobs:
           fi
 
       - name: Test shared-core, shared-ui & Android + Assemble Debug APK
-        run: ./gradlew :shared-core:jvmTest :shared-ui:desktopTest :app:testDebugUnitTest :app:assembleDebug -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :shared-core:jvmTest :shared-ui:desktopTest :app:testDebugUnitTest :app:assembleDebug -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace 2>&1 | tee "$RUNNER_TEMP/kmp-build.log"
+
+      - name: Summarize Kotlin and test failures
+        if: failure() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          grep -E '^(e: .*\.kt:|> Task .* FAILED|[A-Za-z0-9_.]+ > .* FAILED| +[A-Za-z0-9_.]+(Error|Exception) at .*\.kt:)' "$RUNNER_TEMP/kmp-build.log" |
+            head -n 12 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done || true
 
   desktop_build:
     name: Desktop (${{ matrix.target }})
@@ -80,7 +92,19 @@ jobs:
 
       - name: Test & Package Desktop Distributable (Unix)
         if: runner.os != 'Windows'
-        run: ./gradlew -Pshiori.desktopOnly=true :shared-core:jvmTest :shared-ui:desktopTest :desktopApp:desktopTest :desktopApp:createDistributable -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew -Pshiori.desktopOnly=true :shared-core:jvmTest :shared-ui:desktopTest :desktopApp:desktopTest :desktopApp:createDistributable -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace 2>&1 | tee "$RUNNER_TEMP/kmp-build.log"
+
+      - name: Summarize Kotlin and test failures
+        if: failure() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          grep -E '^(e: .*\.kt:|> Task .* FAILED|[A-Za-z0-9_.]+ > .* FAILED| +[A-Za-z0-9_.]+(Error|Exception) at .*\.kt:)' "$RUNNER_TEMP/kmp-build.log" |
+            head -n 12 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done || true
 
       - name: Test & Package Desktop Distributable (Windows)
         if: runner.os == 'Windows'
