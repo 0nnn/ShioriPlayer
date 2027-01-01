@@ -141,7 +141,7 @@ class AiTranslationService {
         } catch (_: Exception) {
             return@withContext AiConnectionTestResult.Failure(AiErrorCode.INVALID_BASE_URL)
         }
-        suspendCancellableCoroutine { continuation ->
+        suspendCancellableCoroutine<AiConnectionTestResult> { continuation ->
             // Cancellation can originate on the UI thread. Disconnect the blocking read on IO.
             continuation.invokeOnCancellation {
                 Dispatchers.IO.dispatch(EmptyCoroutineContext) { connection.disconnect() }
