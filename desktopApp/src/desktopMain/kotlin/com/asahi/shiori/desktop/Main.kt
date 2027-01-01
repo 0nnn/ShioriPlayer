@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.Density
 import com.asahi.shiori.ui.settings.*
+import com.asahi.shiori.desktop.data.resetLyricSettings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,7 +77,6 @@ import com.asahi.shiori.lyrics.ruby.RubyDictRepository
 import com.asahi.shiori.playback.SleepTimerManager
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
-import com.asahi.shiori.ui.components.FlamingoSwitch
 import com.asahi.shiori.ui.components.LocalShioriFormFactor
 import com.asahi.shiori.ui.components.LocalShioriPlatformHost
 import com.asahi.shiori.ui.components.ShioriFormFactor
@@ -432,6 +432,7 @@ private fun DesktopSettingsPane(
                     val title = when (target) {
                         SettingsPage.LIBRARY -> strings.settingsOverview
                         SettingsPage.APPEARANCE -> strings.settingsAppearance
+                        SettingsPage.LYRICS -> strings.settingsLyrics
                         SettingsPage.ABOUT -> strings.settingsAbout
                     }
                     SettingsPageHeader(title) { page = null }
@@ -441,6 +442,20 @@ private fun DesktopSettingsPane(
                         SettingsGroupSpacer()
                         LegacyPlaybackSettings(settings, backendLabel, onUpdateSettings)
                     }
+                    SettingsPage.LYRICS -> LyricSettingsContent(
+                        settings = settings,
+                        onLyricFontSizeSp = { v -> onUpdateSettings { it.copy(lyricFontSizeSp = v) } },
+                        onLyricWeight = { v -> onUpdateSettings { it.copy(lyricWeight = v) } },
+                        onLyricLineBalance = { v -> onUpdateSettings { it.copy(lyricLineBalance = v) } },
+                        onLyricBlurEffect = { v -> onUpdateSettings { it.copy(lyricBlurEffect = v) } },
+                        onNowPlayingTranslation = { v -> onUpdateSettings { it.copy(nowPlayingTranslation = v) } },
+                        onLyricFuriganaEnabled = { v -> onUpdateSettings { it.copy(lyricFuriganaEnabled = v) } },
+                        onLyricCleanRedundantRuby = { v -> onUpdateSettings { it.copy(lyricCleanRedundantRuby = v) } },
+                        onEmbeddedLyricsFirst = { v -> onUpdateSettings { it.copy(embeddedLyricsFirst = v) } },
+                        onLyricFilterCredits = { v -> onUpdateSettings { it.copy(lyricFilterCredits = v) } },
+                        onLandscapeVerticalCjkEnabled = { v -> onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = v) } },
+                        onReset = { onUpdateSettings { it.resetLyricSettings() } }
+                    )
                     SettingsPage.APPEARANCE -> UiSettingsContent(
                         settings, PlatformSettingsCapabilities(), language, onSelectLanguage,
                         onTheme = { mode -> onUpdateSettings { it.copy(themeMode = mode) } },
@@ -497,46 +512,6 @@ private fun LegacyPlaybackSettings(
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        // Lyrics
-        SettingsSectionLabel(strings.settingsLyrics)
-        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
-            SettingsToggleRow(
-                title = strings.settingsShowTranslation,
-                checked = settings.nowPlayingTranslation,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(nowPlayingTranslation = v) } }
-            )
-            FlamingoDivider(startIndent = 18.dp)
-            SettingsToggleRow(
-                title = strings.settingsShowRuby,
-                checked = settings.lyricFuriganaEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFuriganaEnabled = v) } }
-            )
-            FlamingoDivider(startIndent = 18.dp)
-            SettingsToggleRow(
-                title = strings.settingsCleanRedundantRuby,
-                checked = settings.lyricCleanRedundantRuby,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(lyricCleanRedundantRuby = v) } }
-            )
-            FlamingoDivider(startIndent = 18.dp)
-            SettingsToggleRow(
-                title = strings.settingsVerticalCjk,
-                checked = settings.landscapeVerticalCjkEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(landscapeVerticalCjkEnabled = v) } }
-            )
-            FlamingoDivider(startIndent = 18.dp)
-            SettingsToggleRow(
-                title = strings.settingsFilterCredits,
-                checked = settings.lyricFilterCredits,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(lyricFilterCredits = v) } }
-            )
-            FlamingoDivider(startIndent = 18.dp)
-            SettingsToggleRow(
-                title = strings.settingsEmbeddedLyricsFirst,
-                checked = settings.embeddedLyricsFirst,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(embeddedLyricsFirst = v) } }
-            )
-        }
-
         // Audio
         SettingsSectionLabel(strings.settingsAudio)
         FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
@@ -587,34 +562,6 @@ private fun SettingsSectionLabel(text: String) {
         color = FlamingoTheme.colors.textSecondary,
         modifier = Modifier.padding(start = 14.dp, top = 2.dp)
     )
-}
-
-@Composable
-private fun SettingsToggleRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    val colors = FlamingoTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = title,
-            fontSize = 15.sp,
-            color = colors.onBackground,
-            modifier = Modifier.weight(1f)
-        )
-        FlamingoSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange
-        )
-    }
 }
 
 private fun loadDesktopWindowIcon(): Painter? = runCatching {

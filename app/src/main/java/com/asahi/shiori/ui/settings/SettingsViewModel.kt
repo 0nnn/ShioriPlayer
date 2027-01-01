@@ -102,6 +102,8 @@ class SettingsViewModel @Inject constructor(
     fun setCrossfadeDurationSec(v: Int) { viewModelScope.launch { settingsRepository.setCrossfadeDurationSec(v) } }
 
     // Lyrics
+    fun resetLyricSettings() { viewModelScope.launch { settingsRepository.resetLyricSettings() } }
+    fun setNowPlayingTranslation(v: Boolean) { viewModelScope.launch { settingsRepository.setNowPlayingTranslation(v) } }
     fun setLyricFontSizeSp(v: Float) { viewModelScope.launch { settingsRepository.setLyricFontSizeSp(v.coerceIn(18f, 44f)) } }
     fun setLyricWeight(w: LyricWeight) { viewModelScope.launch { settingsRepository.setLyricWeight(w) } }
     fun setLyricLineBalance(v: Boolean) { viewModelScope.launch { settingsRepository.setLyricLineBalance(v) } }

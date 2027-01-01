@@ -73,6 +73,7 @@ class SettingsRepository @Inject constructor(
     suspend fun setCrossfadeDurationSec(v: Int) = dataStore.setCrossfadeDurationSec(v)
 
     suspend fun setNowPlayingTranslation(v: Boolean) = dataStore.setNowPlayingTranslation(v)
+    suspend fun resetLyricSettings() = dataStore.resetLyricSettings()
     suspend fun setLyricFontSizeSp(v: Float) = dataStore.setLyricFontSizeSp(v)
     suspend fun setLyricWeight(w: LyricWeight) = dataStore.setLyricWeight(w)
     suspend fun setLyricLineBalance(v: Boolean) = dataStore.setLyricLineBalance(v)

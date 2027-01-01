@@ -56,6 +56,7 @@ fun FlamingoSlider(
     activeTrackColor: Color = FlamingoTheme.colors.primary,
     inactiveTrackColor: Color = FlamingoTheme.colors.controlTrackInactive,
     applyDisabledAlpha: Boolean = true,
+    onValueChangeCancelled: (() -> Unit)? = null,
     onValueChangeFinished: (() -> Unit)? = null
 ) {
     val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
@@ -66,6 +67,7 @@ fun FlamingoSlider(
     val displayFraction = if (isDragging) dragFraction else externalFraction
 
     val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnCancelled by rememberUpdatedState(onValueChangeCancelled)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
     val currentStart by rememberUpdatedState(valueRange.start)
     val currentSpan by rememberUpdatedState(span)
@@ -144,6 +146,8 @@ fun FlamingoSlider(
                         }
                         if (completedNaturally) {
                             currentOnFinished?.invoke()
+                        } else {
+                            currentOnCancelled?.invoke()
                         }
                     }
                 }
@@ -212,7 +216,9 @@ fun FlamingoStepperSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     stepAmount: Float = 1f,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    onValueChangeCancelled: (() -> Unit)? = null,
+    onValueChangeFinished: (() -> Unit)? = null
 ) {
     val colors = FlamingoTheme.colors
     val hapticTick = rememberPlatformHapticTick()
@@ -236,6 +242,7 @@ fun FlamingoStepperSlider(
                 ) {
                     hapticTick()
                     onValueChange((value - stepAmount).coerceIn(valueRange.start, valueRange.endInclusive))
+                    onValueChangeFinished?.invoke()
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -252,6 +259,8 @@ fun FlamingoStepperSlider(
         FlamingoSlider(
             value = value,
             onValueChange = onValueChange,
+            onValueChangeCancelled = onValueChangeCancelled,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             enabled = enabled,
             applyDisabledAlpha = false,
@@ -270,6 +279,7 @@ fun FlamingoStepperSlider(
                 ) {
                     hapticTick()
                     onValueChange((value + stepAmount).coerceIn(valueRange.start, valueRange.endInclusive))
+                    onValueChangeFinished?.invoke()
                 },
             contentAlignment = Alignment.Center
         ) {

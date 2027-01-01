@@ -74,6 +74,7 @@ fun SettingsScreen(
         SettingsRootContent(
             selected = if (!useTwoPane) null else when (selectedPane) {
                 SettingsDetailPane.LIBRARY_OVERVIEW -> SettingsPage.LIBRARY
+                SettingsDetailPane.LYRICS -> SettingsPage.LYRICS
                 SettingsDetailPane.UI -> SettingsPage.APPEARANCE
                 SettingsDetailPane.ABOUT -> SettingsPage.ABOUT
                 else -> null
@@ -82,6 +83,7 @@ fun SettingsScreen(
                 when (page) {
                     SettingsPage.LIBRARY -> openDetail(SettingsDetailPane.LIBRARY_OVERVIEW, AppDestination.LibraryOverview)
                     SettingsPage.APPEARANCE -> openDetail(SettingsDetailPane.UI, AppDestination.UiSettings)
+                    SettingsPage.LYRICS -> openDetail(SettingsDetailPane.LYRICS, AppDestination.LyricSettings)
                     SettingsPage.ABOUT -> openDetail(SettingsDetailPane.ABOUT, AppDestination.About)
                 }
             }
@@ -89,12 +91,6 @@ fun SettingsScreen(
             SettingsGroupSpacer()
             SettingsSectionHeader(stringResource(id = R.string.settings_performance))
             FlamingoGroupedCard {
-                SettingsNavigationRow(
-                    title = stringResource(id = R.string.settings_performance_lyric_title),
-                    selected = useTwoPane && selectedPane == SettingsDetailPane.LYRICS,
-                    onClick = { openDetail(SettingsDetailPane.LYRICS, AppDestination.LyricSettings) }
-                )
-                FlamingoDivider()
                 SettingsNavigationRow(
                     title = stringResource(id = R.string.settings_exp_landscape_title),
                     selected = useTwoPane && selectedPane == SettingsDetailPane.LANDSCAPE,

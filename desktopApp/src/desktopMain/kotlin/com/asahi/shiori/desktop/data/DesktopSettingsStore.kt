@@ -40,6 +40,22 @@ private fun defaultDesktopAppSettings() = AppSettings(
     refreshEveryTime = true
 )
 
+internal fun AppSettings.resetLyricSettings(): AppSettings {
+    val defaults = defaultDesktopAppSettings()
+    return copy(
+        lyricFontSizeSp = defaults.lyricFontSizeSp,
+        lyricWeight = defaults.lyricWeight,
+        lyricLineBalance = defaults.lyricLineBalance,
+        lyricBlurEffect = defaults.lyricBlurEffect,
+        nowPlayingTranslation = defaults.nowPlayingTranslation,
+        lyricFuriganaEnabled = defaults.lyricFuriganaEnabled,
+        lyricCleanRedundantRuby = defaults.lyricCleanRedundantRuby,
+        embeddedLyricsFirst = defaults.embeddedLyricsFirst,
+        lyricFilterCredits = defaults.lyricFilterCredits,
+        landscapeVerticalCjkEnabled = defaults.landscapeVerticalCjkEnabled
+    )
+}
+
 @Serializable
 data class DesktopPersistedConfig(
     val appSettings: AppSettings = defaultDesktopAppSettings(),

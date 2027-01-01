@@ -53,7 +53,7 @@ import com.asahi.shiori.lyrics.model.VerticalLyricHelper
 import com.asahi.shiori.ui.components.CoverQuality
 import com.asahi.shiori.ui.components.FlamingoCoverImage
 import com.asahi.shiori.ui.components.effects.FloatingLightBackground
-import com.asahi.shiori.ui.lyrics.LyricStyleConfig
+import com.asahi.shiori.ui.lyrics.lyricStyle
 import com.asahi.shiori.ui.theme.LocalWindowMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -244,14 +244,7 @@ fun NowPlayingScreen(
 
     val isOrientationTransitioning = coverMorphState.isTransitioning
     val lyricStyleConfig = remember(settings, isOrientationTransitioning) {
-        LyricStyleConfig(
-            fontSizeSp = settings.lyricFontSizeSp,
-            weight = settings.lyricWeight,
-            lineBalance = settings.lyricLineBalance,
-            showFurigana = settings.lyricFuriganaEnabled,
-            showTranslation = settings.nowPlayingTranslation,
-            blurEnabled = settings.lyricBlurEffect && !isOrientationTransitioning
-        )
+        settings.lyricStyle(allowBlur = !isOrientationTransitioning)
     }
 
     val useFullStaticCover = !isPureLandscape && settings.fullScreenStaticCover && effectivePage == NowPlayingPage.ALBUM

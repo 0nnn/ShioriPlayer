@@ -8,6 +8,7 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
+import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.LyricWeight
 import com.asahi.shiori.lyrics.parser.JapaneseLineBreakHelper
 
@@ -20,6 +21,15 @@ data class LyricStyleConfig(
     val showTranslation: Boolean = true,
     val smartWordByWord: Boolean = false,
     val blurEnabled: Boolean = false
+)
+
+fun AppSettings.lyricStyle(allowBlur: Boolean = true) = LyricStyleConfig(
+    fontSizeSp = lyricFontSizeSp.coerceIn(18f, 44f),
+    weight = lyricWeight,
+    lineBalance = lyricLineBalance,
+    showFurigana = lyricFuriganaEnabled,
+    showTranslation = nowPlayingTranslation,
+    blurEnabled = lyricBlurEffect && allowBlur
 )
 
 fun LyricWeight.toFontWeight(): FontWeight = when (this) {

@@ -270,6 +270,21 @@ class SettingsDataStore @Inject constructor(
     suspend fun setCrossfadeDurationSec(v: Int) { dataStore.edit { it[Keys.CROSSFADE_DURATION_SEC] = v } }
 
     suspend fun setNowPlayingTranslation(v: Boolean) { dataStore.edit { it[Keys.NOW_PLAYING_TRANSLATION] = v } }
+    suspend fun resetLyricSettings() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.LYRIC_FONT_SIZE_SP)
+            prefs.remove(Keys.LYRIC_WEIGHT)
+            prefs.remove(Keys.LYRIC_LINE_BALANCE)
+            prefs.remove(Keys.LYRIC_BLUR_EFFECT)
+            prefs.remove(Keys.NOW_PLAYING_TRANSLATION)
+            prefs.remove(Keys.LYRIC_FURIGANA_ENABLED)
+            prefs.remove(Keys.LYRIC_CLEAN_REDUNDANT_RUBY)
+            prefs.remove(Keys.EMBEDDED_LYRICS_FIRST)
+            prefs.remove(Keys.LYRIC_FILTER_CREDITS)
+            prefs.remove(Keys.LANDSCAPE_VERTICAL_CJK_ENABLED)
+        }
+    }
+
     suspend fun setLyricFontSizeSp(v: Float) { dataStore.edit { it[Keys.LYRIC_FONT_SIZE_SP] = v } }
     suspend fun setLyricWeight(w: LyricWeight) { dataStore.edit { it[Keys.LYRIC_WEIGHT] = w.name } }
     suspend fun setLyricLineBalance(v: Boolean) { dataStore.edit { it[Keys.LYRIC_LINE_BALANCE] = v } }

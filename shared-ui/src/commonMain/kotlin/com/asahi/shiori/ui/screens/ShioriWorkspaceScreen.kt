@@ -76,7 +76,7 @@ import com.asahi.shiori.ui.library.ArtistDetailContent
 import com.asahi.shiori.ui.library.ArtistsContent
 import com.asahi.shiori.ui.library.PlaylistsContent
 import com.asahi.shiori.ui.library.TrackListContent
-import com.asahi.shiori.ui.lyrics.LyricStyleConfig
+import com.asahi.shiori.ui.lyrics.lyricStyle
 import com.asahi.shiori.ui.nowplaying.MoreMenuPage
 import com.asahi.shiori.ui.nowplaying.NowPlayingLandscapeLayout
 import com.asahi.shiori.ui.nowplaying.NowPlayingMoreSheetContent
@@ -715,15 +715,7 @@ private fun LocalPositionNowPlayingOverlay(
         settings.nowPlayingTranslation,
         settings.lyricBlurEffect
     ) {
-        LyricStyleConfig(
-            fontSizeSp = settings.lyricFontSizeSp,
-            weight = settings.lyricWeight,
-            lineBalance = settings.lyricLineBalance,
-            showFurigana = settings.lyricFuriganaEnabled,
-            showTranslation = settings.nowPlayingTranslation,
-            smartWordByWord = false,
-            blurEnabled = settings.lyricBlurEffect
-        )
+        settings.lyricStyle()
     }
     val effectiveSettings = remember(settings, showVolumeSlider) {
         if (showVolumeSlider) settings else settings.copy(nowPlayingShowVolumeBar = false)

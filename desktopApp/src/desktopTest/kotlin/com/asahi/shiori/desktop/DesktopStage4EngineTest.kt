@@ -3,6 +3,8 @@ package com.asahi.shiori.desktop
 import com.asahi.shiori.desktop.audio.DesktopAudioMath
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
+import com.asahi.shiori.desktop.data.resetLyricSettings
+import com.asahi.shiori.domain.model.LyricWeight
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.MediaTrack
 import com.asahi.shiori.domain.model.ReplayGainMode
@@ -20,6 +22,34 @@ import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
 
 class DesktopStage4EngineTest {
+
+    @Test
+    fun lyricSettingsSurviveRestartAndResetWithoutTouchingOffsets() = runBlocking {
+        val dir = Files.createTempDirectory("shiori-lyrics").toFile()
+        try {
+            fun open() = DesktopSettingsStore(File(dir, "settings.json"), emptyList())
+            val store = open()
+            val original = store.settings.value.copy(
+                trackLyricOffsets = mapOf("file:///example" to -350),
+                themeMode = ThemeMode.DARK,
+                onlineRubyDictEnabled = true
+            )
+            val edited = original.copy(
+                lyricFontSizeSp = 41.5f, lyricWeight = LyricWeight.THIN,
+                lyricLineBalance = true, lyricBlurEffect = false,
+                nowPlayingTranslation = false, lyricFuriganaEnabled = false,
+                lyricCleanRedundantRuby = false, embeddedLyricsFirst = false,
+                lyricFilterCredits = true, landscapeVerticalCjkEnabled = true
+            )
+            store.update { edited }
+            val reopened = open()
+            assertEquals(edited, reopened.settings.value)
+            reopened.update { it.resetLyricSettings() }
+            assertEquals(original, open().settings.value)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun settingsStorePersistsAndReloadsJsonAtomically() = runBlocking {
