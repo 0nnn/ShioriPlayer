@@ -16,11 +16,13 @@ import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.lyrics.parser.RedundantRubyCleaner
 import com.asahi.shiori.lyrics.ruby.RubyDictRepository
+import com.asahi.shiori.playback.AudioOutputDevice
 import com.asahi.shiori.playback.AudioOutputState
 import com.asahi.shiori.playback.FilePlaybackSessionStore
 import com.asahi.shiori.playback.LOCAL_SOURCE_NODE_ID
 import com.asahi.shiori.playback.ListeningHistoryEvent
 import com.asahi.shiori.playback.ListeningHistoryTracker
+import com.asahi.shiori.playback.OutputResult
 import com.asahi.shiori.playback.OutputSelection
 import com.asahi.shiori.playback.PlaybackSessionRestorer
 import com.asahi.shiori.playback.RepeatMode
@@ -35,14 +37,34 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+
+/**
+ * Structured desktop audio output notice exposed for UI banners (including when the output sheet is closed)
+ * and deterministic tests without introducing a parallel shared protocol.
+ */
+enum class DesktopOutputNoticeKind {
+    DEVICE_DISCONNECTED,
+    DEVICE_GONE,
+    SWITCH_FAILED,
+    OUTPUT_FAILED
+}
+
+data class DesktopOutputNotice(
+    val kind: DesktopOutputNoticeKind,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val detail: String? = null
+)
 
 /**
  * Full Desktop [PlaybackPort] bridging [DesktopAudioEngine], [DesktopAudioScanner] lyrics,
@@ -62,7 +84,8 @@ class DesktopPlaybackController(
     private val sessionStore: FilePlaybackSessionStore? = null,
     private val resourceRegistry: DesktopResourceRegistry? = null,
     private val elapsedClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val outputCatalog: DesktopAudioOutputCatalog = DesktopAudioOutputCatalog()
+    private val outputCatalog: DesktopAudioOutputCatalog = DesktopAudioOutputCatalog(),
+    private val outputMonitorIntervalMs: Long = DEFAULT_OUTPUT_MONITOR_INTERVAL_MS
 ) : PlaybackPort, AutoCloseable {
 
     private val historyTracker = ListeningHistoryTracker()
@@ -82,13 +105,23 @@ class DesktopPlaybackController(
     private var hasActiveEngineStream: Boolean = false
     private var streamNaturallyEnded: Boolean = false
     private var preferredOutputDeviceId: String? = null
+    private var preferredOutputDeviceName: String? = null
     private var confirmedOutputDeviceId: String? = null
+    private var confirmedOutputDeviceName: String? = null
+    private var latestSwitchSeq: Long = 0L
+    private var latestSwitchInFlight: Boolean = false
+    private var outputMonitorJob: Job? = null
+    @Volatile
+    private var isClosed: Boolean = false
     @Volatile
     private var hasUserStartedPlayback: Boolean = false
     @Volatile
     private var lastProgressSaveElapsedMs: Long = 0L
 
     internal fun currentStreamRequestIdForTest(): Long = synchronized(sessionLock) { activeStreamRequestId }
+
+    internal val isOutputMonitorActiveForTest: Boolean
+        get() = synchronized(sessionLock) { outputMonitorJob?.isActive == true }
 
     private var lyricsLoadJob: Job? = null
     private var rubyOverlayJob: Job? = null
@@ -111,9 +144,18 @@ class DesktopPlaybackController(
     override val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
     private val _audioOutput = MutableStateFlow(
-        AudioOutputState(selection = OutputSelection.UNSUPPORTED)
+        AudioOutputState(
+            selection = if (engine.supportsDirectOutputSelection) {
+                OutputSelection.DIRECT
+            } else {
+                OutputSelection.UNSUPPORTED
+            }
+        )
     )
     override val audioOutput: StateFlow<AudioOutputState> = _audioOutput.asStateFlow()
+
+    private val _outputNotice = MutableStateFlow<DesktopOutputNotice?>(null)
+    val outputNotice: StateFlow<DesktopOutputNotice?> = _outputNotice.asStateFlow()
 
     val preferredOutputId: String?
         get() = synchronized(sessionLock) { preferredOutputDeviceId }
@@ -157,21 +199,569 @@ class DesktopPlaybackController(
         }
     }
 
+    fun clearOutputNotice() {
+        synchronized(sessionLock) {
+            val hadNotice = _outputNotice.value != null
+            _outputNotice.value = null
+            if (hadNotice) {
+                _lastError.value = null
+            }
+        }
+    }
+
+    fun clearLastError() {
+        synchronized(sessionLock) {
+            _lastError.value = null
+            _outputNotice.value = null
+        }
+    }
+
     /**
-     * Refreshes the enumerated desktop audio outputs without opening any audio line or altering playback.
-     * Selection capability remains [OutputSelection.UNSUPPORTED] until H007 implements verified switching.
+     * Refreshes the enumerated desktop audio outputs without opening any audio line or altering playback
+     * unless a confirmed selected output device is verified to have disappeared.
      */
     fun refreshAudioOutputs(): AudioOutputState {
         val snap = outputCatalog.refresh()
-        val confirmedActive = synchronized(sessionLock) { confirmedOutputDeviceId }
+        return applyCatalogSnapshot(snap)
+    }
+
+    /**
+     * Checks availability of the currently selected output device immediately.
+     * Invoked by the lightweight hot-unplug monitor while playing on a specific device and by tests.
+     */
+    internal fun checkActiveOutputAvailabilityNow(): AudioOutputState {
+        val snap = outputCatalog.refresh()
+        return applyCatalogSnapshot(snap)
+    }
+
+    private fun applyCatalogSnapshot(snap: DesktopAudioOutputCatalogSnapshot): AudioOutputState {
+        var disconnectedId: String? = null
+        var disconnectedName: String? = null
+        var shouldPauseForDisconnect = false
+        val next = synchronized(sessionLock) {
+            val confirmedId = confirmedOutputDeviceId
+            if (confirmedId != null && snap.queryError == null && snap.resolvedById[confirmedId] == null) {
+                disconnectedId = confirmedId
+                disconnectedName = confirmedOutputDeviceName ?: preferredOutputDeviceName
+                confirmedOutputDeviceId = null
+                confirmedOutputDeviceName = null
+                if (_state.value.isPlaying) {
+                    shouldPauseForDisconnect = true
+                    activeStreamRequestId += 1L
+                    hasActiveEngineStream = false
+                    streamNaturallyEnded = false
+                    _state.update { it.copy(isPlaying = false) }
+                    historyTracker.onPaused()
+                }
+                val notice = DesktopOutputNotice(
+                    kind = DesktopOutputNoticeKind.DEVICE_DISCONNECTED,
+                    deviceId = disconnectedId,
+                    deviceName = disconnectedName
+                )
+                _outputNotice.value = notice
+                _lastError.value = formatDefaultNoticeMessage(notice)
+            }
+            publishAudioOutputStateLocked(snap.devices)
+        }
+        if (shouldPauseForDisconnect) {
+            engine.stop()
+            syncOutputMonitor()
+            commitSessionSnapshot(async = true)
+        } else if (disconnectedId != null) {
+            syncOutputMonitor()
+        }
+        return next
+    }
+
+    override suspend fun selectOutput(id: String?): OutputResult {
+        if (!engine.supportsDirectOutputSelection) {
+            return OutputResult.UNSUPPORTED
+        }
+        if (isClosed) {
+            return OutputResult.FAILED
+        }
+
+        val mySeq = synchronized(sessionLock) {
+            if (isClosed) return OutputResult.FAILED
+            latestSwitchSeq += 1L
+            val seq = latestSwitchSeq
+            latestSwitchInFlight = true
+            publishAudioOutputStateLocked()
+            seq
+        }
+
+        var openedSink: OpenedDesktopPcmSink? = null
+        var handoffCompleted = false
+        try {
+            val snap = withContext(Dispatchers.IO) { outputCatalog.refresh() }
+            if (!isSwitchCurrent(mySeq)) {
+                return OutputResult.FAILED
+            }
+
+            synchronized(sessionLock) {
+                publishAudioOutputStateLocked(snap.devices)
+            }
+
+            val target: ResolvedDesktopOutput? = if (id != null) {
+                snap.resolvedById[id] ?: run {
+                    handleTargetGoneDuringSwitch(
+                        missingId = id,
+                        snap = snap,
+                        mySeq = mySeq
+                    )
+                    return OutputResult.DEVICE_GONE
+                }
+            } else {
+                null
+            }
+
+            val fastPathConfirmed = synchronized(sessionLock) {
+                if (!isSwitchCurrentLocked(mySeq)) {
+                    false
+                } else {
+                    val current = _state.value
+                    val playing = current.isPlaying && current.currentTrack != null
+                    val alreadyOnTarget = playing &&
+                        hasActiveEngineStream &&
+                        engine.hasActiveSession &&
+                        preferredOutputDeviceId == id &&
+                        (id == null || (confirmedOutputDeviceId == id && engine.currentActiveOutputId == id))
+                    if (alreadyOnTarget) {
+                        _outputNotice.value = null
+                        _lastError.value = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            if (fastPathConfirmed) {
+                syncOutputMonitor()
+                return OutputResult.SUCCESS
+            }
+
+            val formatHint = synchronized(sessionLock) {
+                if (_state.value.isPlaying && hasActiveEngineStream) engine.currentOutputAudioFormat else null
+            }
+
+            openedSink = withContext(Dispatchers.IO) {
+                engine.openOutputSink(targetOutput = target, preferredFormat = formatHint)
+            }
+
+            if (!isSwitchCurrent(mySeq)) {
+                return OutputResult.FAILED
+            }
+
+            val confirmedOpened = openedSink
+            if (confirmedOpened == null) {
+                val postFailSnap = withContext(Dispatchers.IO) { outputCatalog.refresh() }
+                if (!isSwitchCurrent(mySeq)) {
+                    return OutputResult.FAILED
+                }
+                return handleTargetOpenFailed(
+                    targetId = id,
+                    targetName = target?.device?.name,
+                    postFailSnap = postFailSnap,
+                    mySeq = mySeq
+                )
+            }
+
+            var launchInfoToStart: SwitchLaunchPayload? = null
+            var shouldStopOldStream = false
+            val committed = synchronized(sessionLock) {
+                if (!isSwitchCurrentLocked(mySeq)) {
+                    false
+                } else {
+                    val current = _state.value
+                    val track = current.currentTrack
+                    val playingNow = current.isPlaying && track != null
+                    if (playingNow && track != null) {
+                        if (track.contentPath.isNullOrBlank()) {
+                            activeStreamRequestId += 1L
+                            hasActiveEngineStream = false
+                            streamNaturallyEnded = false
+                            _state.update { it.copy(isPlaying = false) }
+                            historyTracker.onPaused()
+                            val notice = DesktopOutputNotice(
+                                kind = DesktopOutputNoticeKind.SWITCH_FAILED,
+                                deviceId = id,
+                                deviceName = target?.device?.name,
+                                detail = "Track has no local file path"
+                            )
+                            _outputNotice.value = notice
+                            _lastError.value = formatDefaultNoticeMessage(notice)
+                            false
+                        } else {
+                            val entry = queueEntries.getOrNull(current.currentIndex)
+                            activeStreamRequestId += 1L
+                            hasActiveEngineStream = true
+                            streamNaturallyEnded = false
+                            preferredOutputDeviceId = id
+                            preferredOutputDeviceName = target?.device?.name
+                            confirmedOutputDeviceId = id
+                            confirmedOutputDeviceName = target?.device?.name
+                            _outputNotice.value = null
+                            _lastError.value = null
+                            handoffCompleted = true
+                            launchInfoToStart = SwitchLaunchPayload(
+                                track = track,
+                                startMs = _positionMs.value.coerceAtLeast(0L),
+                                generation = sessionGeneration,
+                                requestId = activeStreamRequestId,
+                                entryId = entry?.entryId ?: currentEntryId,
+                                resourceId = entry?.resourceId,
+                                targetOutput = target,
+                                preOpenedSink = confirmedOpened
+                            )
+                            publishAudioOutputStateLocked(snap.devices)
+                            true
+                        }
+                    } else {
+                        // Paused or idle: sink probe confirmed target availability; keep paused/idle without starting audio.
+                        activeStreamRequestId += 1L
+                        hasActiveEngineStream = false
+                        preferredOutputDeviceId = id
+                        preferredOutputDeviceName = target?.device?.name
+                        confirmedOutputDeviceId = id
+                        confirmedOutputDeviceName = target?.device?.name
+                        _outputNotice.value = null
+                        _lastError.value = null
+                        shouldStopOldStream = true
+                        publishAudioOutputStateLocked(snap.devices)
+                        true
+                    }
+                }
+            }
+
+            if (!committed) {
+                return OutputResult.FAILED
+            }
+
+            val payload = launchInfoToStart
+            if (payload != null) {
+                launchAudioStream(
+                    track = payload.track,
+                    startMs = payload.startMs,
+                    activeGeneration = payload.generation,
+                    requestId = payload.requestId,
+                    activeEntryId = payload.entryId,
+                    activeResourceId = payload.resourceId,
+                    fadeIn = false,
+                    explicitTargetOutput = payload.targetOutput,
+                    preOpenedSink = payload.preOpenedSink
+                )
+            } else if (shouldStopOldStream) {
+                engine.stop()
+            }
+            syncOutputMonitor()
+            return OutputResult.SUCCESS
+        } finally {
+            if (!handoffCompleted) {
+                openedSink?.sink?.let { sink ->
+                    runCatching { sink.stop() }
+                    runCatching { sink.flush() }
+                    runCatching { sink.close() }
+                }
+            }
+            synchronized(sessionLock) {
+                if (latestSwitchSeq == mySeq) {
+                    latestSwitchInFlight = false
+                    publishAudioOutputStateLocked()
+                }
+            }
+        }
+    }
+
+    private data class SwitchLaunchPayload(
+        val track: MediaTrack,
+        val startMs: Long,
+        val generation: Long,
+        val requestId: Long,
+        val entryId: String?,
+        val resourceId: String?,
+        val targetOutput: ResolvedDesktopOutput?,
+        val preOpenedSink: OpenedDesktopPcmSink
+    )
+
+    private fun isSwitchCurrent(seq: Long): Boolean = synchronized(sessionLock) {
+        isSwitchCurrentLocked(seq)
+    }
+
+    private fun isSwitchCurrentLocked(seq: Long): Boolean = !isClosed && latestSwitchSeq == seq
+
+    private fun handleTargetGoneDuringSwitch(
+        missingId: String,
+        snap: DesktopAudioOutputCatalogSnapshot,
+        mySeq: Long
+    ) {
+        var shouldPauseOld = false
+        synchronized(sessionLock) {
+            if (!isSwitchCurrentLocked(mySeq)) return
+            val curConfirmed = confirmedOutputDeviceId
+            val oldConfirmedGone = curConfirmed != null && snap.queryError == null && snap.resolvedById[curConfirmed] == null
+            if (oldConfirmedGone) {
+                val oldName = confirmedOutputDeviceName ?: preferredOutputDeviceName
+                confirmedOutputDeviceId = null
+                confirmedOutputDeviceName = null
+                if (_state.value.isPlaying) {
+                    shouldPauseOld = true
+                    activeStreamRequestId += 1L
+                    hasActiveEngineStream = false
+                    streamNaturallyEnded = false
+                    _state.update { it.copy(isPlaying = false) }
+                    historyTracker.onPaused()
+                }
+                val notice = DesktopOutputNotice(
+                    kind = DesktopOutputNoticeKind.DEVICE_DISCONNECTED,
+                    deviceId = curConfirmed,
+                    deviceName = oldName
+                )
+                _outputNotice.value = notice
+                _lastError.value = formatDefaultNoticeMessage(notice)
+            } else {
+                val notice = DesktopOutputNotice(
+                    kind = DesktopOutputNoticeKind.DEVICE_GONE,
+                    deviceId = missingId,
+                    deviceName = if (preferredOutputDeviceId == missingId) preferredOutputDeviceName else null
+                )
+                _outputNotice.value = notice
+                _lastError.value = formatDefaultNoticeMessage(notice)
+            }
+            publishAudioOutputStateLocked(snap.devices)
+        }
+        if (shouldPauseOld) {
+            engine.stop()
+            syncOutputMonitor()
+            commitSessionSnapshot(async = true)
+        }
+    }
+
+    private fun handleTargetOpenFailed(
+        targetId: String?,
+        targetName: String?,
+        postFailSnap: DesktopAudioOutputCatalogSnapshot,
+        mySeq: Long
+    ): OutputResult {
+        val targetDisappeared = targetId != null &&
+            postFailSnap.queryError == null &&
+            postFailSnap.resolvedById[targetId] == null
+        var shouldStopEngine = false
+        synchronized(sessionLock) {
+            if (!isSwitchCurrentLocked(mySeq)) return OutputResult.FAILED
+            val currentlyPlaying = _state.value.isPlaying && _state.value.currentTrack != null
+            val curConfirmed = confirmedOutputDeviceId
+            val oldOutputStillPresent = curConfirmed == null ||
+                postFailSnap.queryError != null ||
+                postFailSnap.resolvedById[curConfirmed] != null
+            val oldOutputReliable = currentlyPlaying &&
+                hasActiveEngineStream &&
+                engine.hasActiveSession &&
+                oldOutputStillPresent
+
+            if (currentlyPlaying && !oldOutputReliable) {
+                shouldStopEngine = true
+                activeStreamRequestId += 1L
+                hasActiveEngineStream = false
+                streamNaturallyEnded = false
+                confirmedOutputDeviceId = null
+                confirmedOutputDeviceName = null
+                _state.update { it.copy(isPlaying = false) }
+                historyTracker.onPaused()
+            } else if (!currentlyPlaying && curConfirmed != null && !oldOutputStillPresent) {
+                confirmedOutputDeviceId = null
+                confirmedOutputDeviceName = null
+            }
+
+            val notice = DesktopOutputNotice(
+                kind = if (targetDisappeared) DesktopOutputNoticeKind.DEVICE_GONE else DesktopOutputNoticeKind.SWITCH_FAILED,
+                deviceId = targetId,
+                deviceName = targetName
+            )
+            _outputNotice.value = notice
+            _lastError.value = formatDefaultNoticeMessage(notice)
+            publishAudioOutputStateLocked(postFailSnap.devices)
+        }
+        if (shouldStopEngine) {
+            engine.stop()
+            syncOutputMonitor()
+            commitSessionSnapshot(async = true)
+        }
+        return if (targetDisappeared) OutputResult.DEVICE_GONE else OutputResult.FAILED
+    }
+
+    private fun handleSelectedOutputDisconnected(deviceId: String?, deviceName: String?) {
+        var shouldStopEngine = false
+        synchronized(sessionLock) {
+            val wasPlaying = _state.value.isPlaying
+            val resolvedName = deviceName ?: confirmedOutputDeviceName ?: preferredOutputDeviceName
+            if (confirmedOutputDeviceId == deviceId || deviceId == null) {
+                confirmedOutputDeviceId = null
+                confirmedOutputDeviceName = null
+            }
+            if (wasPlaying || hasActiveEngineStream) {
+                shouldStopEngine = true
+                activeStreamRequestId += 1L
+                hasActiveEngineStream = false
+                streamNaturallyEnded = false
+                _state.update { it.copy(isPlaying = false) }
+                historyTracker.onPaused()
+            }
+            val notice = DesktopOutputNotice(
+                kind = DesktopOutputNoticeKind.DEVICE_DISCONNECTED,
+                deviceId = deviceId,
+                deviceName = resolvedName
+            )
+            _outputNotice.value = notice
+            _lastError.value = formatDefaultNoticeMessage(notice)
+            publishAudioOutputStateLocked()
+        }
+        if (shouldStopEngine) {
+            engine.stop()
+            commitSessionSnapshot(async = true)
+        }
+        syncOutputMonitor()
+    }
+
+    private fun handleStreamOutputConfirmed(requestId: Long, targetId: String?, targetName: String?) {
+        var shouldSyncMonitor = false
+        synchronized(sessionLock) {
+            if (activeStreamRequestId == requestId && !isClosed) {
+                if (targetId != null) {
+                    confirmedOutputDeviceId = targetId
+                    confirmedOutputDeviceName = targetName
+                    shouldSyncMonitor = true
+                } else {
+                    confirmedOutputDeviceId = null
+                    confirmedOutputDeviceName = null
+                    shouldSyncMonitor = true
+                }
+                publishAudioOutputStateLocked()
+            }
+        }
+        if (shouldSyncMonitor) {
+            syncOutputMonitor()
+        }
+    }
+
+    private fun handleStreamOutputError(
+        requestId: Long,
+        targetId: String?,
+        targetName: String?,
+        message: String
+    ) {
+        val snap = outputCatalog.refresh()
+        var handled = false
+        synchronized(sessionLock) {
+            if (activeStreamRequestId == requestId) {
+                handled = true
+                activeStreamRequestId += 1L
+                hasActiveEngineStream = false
+                streamNaturallyEnded = false
+                _state.update { it.copy(isPlaying = false) }
+                historyTracker.onPaused()
+
+                val disappeared = targetId != null &&
+                    snap.queryError == null &&
+                    snap.resolvedById[targetId] == null
+                if (targetId != null && (disappeared || confirmedOutputDeviceId == targetId)) {
+                    confirmedOutputDeviceId = null
+                    confirmedOutputDeviceName = null
+                }
+                val notice = DesktopOutputNotice(
+                    kind = if (disappeared) {
+                        DesktopOutputNoticeKind.DEVICE_DISCONNECTED
+                    } else {
+                        DesktopOutputNoticeKind.OUTPUT_FAILED
+                    },
+                    deviceId = targetId,
+                    deviceName = targetName ?: preferredOutputDeviceName,
+                    detail = message
+                )
+                _outputNotice.value = notice
+                _lastError.value = formatDefaultNoticeMessage(notice)
+                publishAudioOutputStateLocked(snap.devices)
+            }
+        }
+        if (handled) {
+            syncOutputMonitor()
+            commitSessionSnapshot(async = true)
+        }
+    }
+
+    private fun syncOutputMonitor() {
+        val jobToCancel: Job?
+        val jobToStart: Job?
+        synchronized(sessionLock) {
+            val shouldRun = !isClosed &&
+                engine.supportsDirectOutputSelection &&
+                _state.value.isPlaying &&
+                confirmedOutputDeviceId != null &&
+                outputMonitorIntervalMs > 0L
+            if (!shouldRun) {
+                jobToCancel = outputMonitorJob
+                outputMonitorJob = null
+                jobToStart = null
+            } else if (outputMonitorJob?.isActive == true) {
+                jobToCancel = null
+                jobToStart = null
+            } else {
+                jobToCancel = null
+                val job = scope.launch(
+                    context = Dispatchers.IO,
+                    start = kotlinx.coroutines.CoroutineStart.LAZY
+                ) {
+                    while (isActive && !isClosed) {
+                        delay(outputMonitorIntervalMs)
+                        if (!isActive || isClosed) break
+                        val stillNeeded = synchronized(sessionLock) {
+                            !isClosed && _state.value.isPlaying && confirmedOutputDeviceId != null
+                        }
+                        if (!stillNeeded) break
+                        checkActiveOutputAvailabilityNow()
+                    }
+                }
+                outputMonitorJob = job
+                jobToStart = job
+            }
+        }
+        jobToCancel?.cancel()
+        jobToStart?.start()
+    }
+
+    private fun publishAudioOutputStateLocked(
+        devices: List<AudioOutputDevice> = outputCatalog.snapshot.devices
+    ): AudioOutputState {
+        val selection = if (engine.supportsDirectOutputSelection) {
+            OutputSelection.DIRECT
+        } else {
+            OutputSelection.UNSUPPORTED
+        }
         val next = AudioOutputState(
-            selection = OutputSelection.UNSUPPORTED,
-            devices = snap.devices,
-            activeDeviceId = confirmedActive,
-            isSwitching = false
+            selection = selection,
+            devices = devices,
+            activeDeviceId = if (selection == OutputSelection.DIRECT) confirmedOutputDeviceId else null,
+            isSwitching = latestSwitchInFlight
         )
         _audioOutput.value = next
         return next
+    }
+
+    private fun formatDefaultNoticeMessage(notice: DesktopOutputNotice): String {
+        val label = notice.deviceName?.takeIf { it.isNotBlank() }
+        return when (notice.kind) {
+            DesktopOutputNoticeKind.DEVICE_DISCONNECTED ->
+                if (label != null) "Audio output \"$label\" disconnected; playback paused"
+                else "Selected audio output disconnected; playback paused"
+            DesktopOutputNoticeKind.DEVICE_GONE ->
+                if (label != null) "Audio output \"$label\" is no longer available"
+                else "Selected audio output is no longer available"
+            DesktopOutputNoticeKind.SWITCH_FAILED ->
+                if (label != null) "Failed to switch audio output to \"$label\""
+                else "Failed to switch audio output"
+            DesktopOutputNoticeKind.OUTPUT_FAILED ->
+                notice.detail?.takeIf { it.isNotBlank() }
+                    ?: "Audio output unavailable; playback paused"
+        }
     }
 
     private fun syncDspSettings(settings: com.asahi.shiori.domain.model.AppSettings) {
@@ -349,18 +939,39 @@ class DesktopPlaybackController(
     }
 
     override fun play() {
+        val initial = _state.value
+        if (initial.currentTrack == null || initial.isPlaying) return
         val fadeEnabled = settingsStore.settings.value.fadePlayEnabled
         val nowElapsed = elapsedClockMs()
+        val desiredOutputCheck = synchronized(sessionLock) {
+            preferredOutputDeviceId to preferredOutputDeviceName
+        }
+        val (desiredId, desiredName) = desiredOutputCheck
+        val resolvedDesiredTarget: ResolvedDesktopOutput? = if (desiredId != null) {
+            val snap = outputCatalog.refresh()
+            synchronized(sessionLock) { publishAudioOutputStateLocked(snap.devices) }
+            val resolved = snap.resolvedById[desiredId]
+            if (resolved == null) {
+                handleSelectedOutputDisconnected(desiredId, desiredName)
+                return
+            }
+            resolved
+        } else {
+            null
+        }
+
         val launchTarget = synchronized(sessionLock) {
             val current = _state.value
             val track = current.currentTrack ?: return
             if (current.isPlaying) return
             hasUserStartedPlayback = true
             _lastError.value = null
+            _outputNotice.value = null
             val restartAtZero = streamNaturallyEnded ||
                 (_positionMs.value >= current.durationMs && current.durationMs > 0L)
+            val outputMismatch = desiredId != null && engine.currentActiveOutputId != desiredId
+            val launchNeeded = !hasActiveEngineStream || !engine.hasActiveSession || restartAtZero || outputMismatch
             val startPos = if (restartAtZero) 0L else _positionMs.value.coerceAtLeast(0L)
-            val launchNeeded = !hasActiveEngineStream || !engine.hasActiveSession || restartAtZero
             if (launchNeeded) {
                 sessionGeneration += 1L
                 activeStreamRequestId += 1L
@@ -390,12 +1001,14 @@ class DesktopPlaybackController(
                 requestId = launchInfo.requestId,
                 activeEntryId = launchInfo.entryId,
                 activeResourceId = launchInfo.resourceId,
-                fadeIn = fadeEnabled
+                fadeIn = fadeEnabled,
+                explicitTargetOutput = resolvedDesiredTarget
             )
             commitSessionSnapshot(async = true)
         } else {
             engine.resume(fadeIn = fadeEnabled)
         }
+        syncOutputMonitor()
     }
 
     override fun pause() {
@@ -405,6 +1018,7 @@ class DesktopPlaybackController(
             historyTracker.onPaused()
         }
         engine.pause(fadeOut = fadeEnabled)
+        syncOutputMonitor()
         commitSessionSnapshot(async = true)
     }
 
@@ -633,6 +1247,7 @@ class DesktopPlaybackController(
                 }
             }
             engine.stop()
+            syncOutputMonitor()
             commitSessionSnapshot(async = true)
             return
         }
@@ -699,11 +1314,19 @@ class DesktopPlaybackController(
     }
 
     override fun close() {
+        val monitorToCancel: Job?
         synchronized(sessionLock) {
+            isClosed = true
             activeStreamRequestId += 1L
+            latestSwitchSeq += 1L
+            latestSwitchInFlight = false
             hasActiveEngineStream = false
             streamNaturallyEnded = false
+            monitorToCancel = outputMonitorJob
+            outputMonitorJob = null
+            publishAudioOutputStateLocked()
         }
+        monitorToCancel?.cancel()
         if (hasUserStartedPlayback || _state.value.currentTrack != null) {
             commitSessionSnapshot(async = false)
         }
@@ -802,6 +1425,7 @@ class DesktopPlaybackController(
             hasActiveEngineStream = true
             streamNaturallyEnded = false
             _lastError.value = null
+            _outputNotice.value = null
             _positionMs.value = startMs
             historyTracker.reset(
                 trackUri = track.uri,
@@ -1068,10 +1692,20 @@ class DesktopPlaybackController(
         requestId: Long,
         activeEntryId: String?,
         activeResourceId: String?,
-        fadeIn: Boolean = false
+        fadeIn: Boolean = false,
+        explicitTargetOutput: ResolvedDesktopOutput? = null,
+        preOpenedSink: OpenedDesktopPcmSink? = null
     ) {
+        val closePreOpened: () -> Unit = {
+            preOpenedSink?.sink?.let { sink ->
+                runCatching { sink.stop() }
+                runCatching { sink.flush() }
+                runCatching { sink.close() }
+            }
+        }
         val path = track.contentPath
         if (path.isNullOrBlank()) {
+            closePreOpened()
             engine.stop()
             synchronized(sessionLock) {
                 if (activeStreamRequestId == requestId) {
@@ -1082,13 +1716,59 @@ class DesktopPlaybackController(
                     _state.update { it.copy(isPlaying = false) }
                 }
             }
+            syncOutputMonitor()
             return
         }
+
+        val (stillActive, desiredId, desiredName) = synchronized(sessionLock) {
+            val active = !isClosed && activeStreamRequestId == requestId && _state.value.isPlaying
+            Triple(active, preferredOutputDeviceId, preferredOutputDeviceName)
+        }
+        if (!stillActive) {
+            closePreOpened()
+            return
+        }
+
+        val resolvedTarget: ResolvedDesktopOutput? = when {
+            explicitTargetOutput != null -> explicitTargetOutput
+            desiredId != null -> {
+                val resolved = outputCatalog.resolveById(desiredId) ?: run {
+                    val refreshed = outputCatalog.refresh()
+                    synchronized(sessionLock) { publishAudioOutputStateLocked(refreshed.devices) }
+                    refreshed.resolvedById[desiredId]
+                }
+                if (resolved == null) {
+                    closePreOpened()
+                    handleSelectedOutputDisconnected(desiredId, desiredName)
+                    return
+                }
+                resolved
+            }
+            else -> null
+        }
+
         val file = File(path)
-        engine.playFile(
+        engine.playFileOnOutput(
             file = file,
             startMs = startMs,
             fadeIn = fadeIn,
+            targetOutput = resolvedTarget,
+            preOpenedSink = preOpenedSink,
+            onOutputConfirmed = {
+                handleStreamOutputConfirmed(
+                    requestId = requestId,
+                    targetId = resolvedTarget?.device?.id,
+                    targetName = resolvedTarget?.device?.name
+                )
+            },
+            onOutputError = { message ->
+                handleStreamOutputError(
+                    requestId = requestId,
+                    targetId = resolvedTarget?.device?.id ?: desiredId,
+                    targetName = resolvedTarget?.device?.name ?: desiredName,
+                    message = message
+                )
+            },
             onPositionMs = { pos ->
                 applyPositionUpdateForRequest(
                     track = track,
@@ -1139,12 +1819,14 @@ class DesktopPlaybackController(
                         _state.update { it.copy(isPlaying = false) }
                     }
                 }
+                syncOutputMonitor()
             }
         )
     }
 
     private fun handleTrackCompleted() {
         if (sleepTimerManager?.onTrackNaturallyEnded() == true) {
+            syncOutputMonitor()
             return
         }
         val current = _state.value
@@ -1175,6 +1857,7 @@ class DesktopPlaybackController(
                         _positionMs.value = current.durationMs
                         _state.update { it.copy(isPlaying = false) }
                     }
+                    syncOutputMonitor()
                     commitSessionSnapshot(async = true)
                 }
             }
@@ -1221,5 +1904,6 @@ class DesktopPlaybackController(
 
     companion object {
         private const val PROGRESS_SAVE_INTERVAL_MS = 5_000L
+        private const val DEFAULT_OUTPUT_MONITOR_INTERVAL_MS = 1_500L
     }
 }

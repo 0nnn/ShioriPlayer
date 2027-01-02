@@ -128,7 +128,22 @@ class DesktopAudioEngine internal constructor(
     private var activeStreamInfo: ActiveStreamChannelInfo? = null
 
     @Volatile
+    private var activeOutputFormat: AudioFormat? = null
+
+    @Volatile
+    private var activeTargetOutputId: String? = null
+
+    @Volatile
     private var streamActive: Boolean = false
+
+    val supportsDirectOutputSelection: Boolean
+        get() = (sinkFactory as? DesktopAudioSinkProvider)?.supportsDirectOutputSelection == true
+
+    internal val currentOutputAudioFormat: AudioFormat?
+        get() = activeOutputFormat
+
+    val currentActiveOutputId: String?
+        get() = activeTargetOutputId
 
     val currentLinearGain: Float
         get() = linearGain
@@ -185,12 +200,16 @@ class DesktopAudioEngine internal constructor(
     private class SessionResources {
         var process: Process? = null
         var sink: DesktopPcmSink? = null
+        var preOpenedSink: OpenedDesktopPcmSink? = null
     }
 
     private val shutdownHook = Thread {
-        val (proc, sink) = synchronized(lock) { activeProcess to activeSink }
+        val (proc, sink, preOpened) = synchronized(lock) {
+            Triple(activeProcess, activeSink, activeResources?.preOpenedSink?.sink)
+        }
         runCatching { proc?.destroyForcibly() }
         runCatching { sink?.close() }
+        runCatching { preOpened?.close() }
     }
 
     init {
@@ -219,6 +238,50 @@ class DesktopAudioEngine internal constructor(
         vocalAttenuationStrength = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0.85f
     }
 
+    internal fun openOutputSink(
+        targetOutput: ResolvedDesktopOutput?,
+        preferredFormat: AudioFormat? = null
+    ): OpenedDesktopPcmSink? {
+        if (targetOutput != null && !supportsDirectOutputSelection) {
+            return null
+        }
+        val candidates = if (preferredFormat != null) {
+            listOf(preferredFormat)
+        } else {
+            PROBE_FORMATS
+        }
+        for (format in candidates) {
+            val sink = openSinkForTarget(format, targetOutput)
+            if (sink != null) {
+                return OpenedDesktopPcmSink(sink = sink, format = format)
+            }
+        }
+        return null
+    }
+
+    internal fun probeOutput(targetOutput: ResolvedDesktopOutput?): Boolean {
+        val opened = openOutputSink(targetOutput = targetOutput, preferredFormat = null) ?: return false
+        closeDetachedResources(opened.sink, null)
+        return true
+    }
+
+    private fun openSinkForTarget(format: AudioFormat, targetOutput: ResolvedDesktopOutput?): DesktopPcmSink? {
+        val provider = sinkFactory as? DesktopAudioSinkProvider
+        return runCatching {
+            if (provider != null) {
+                if (targetOutput != null && !provider.supportsDirectOutputSelection) {
+                    null
+                } else {
+                    provider.open(format, targetOutput)
+                }
+            } else if (targetOutput == null) {
+                sinkFactory.open(format)
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
     fun playFile(
         file: File,
         startMs: Long = 0L,
@@ -226,18 +289,46 @@ class DesktopAudioEngine internal constructor(
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
         onError: (String) -> Unit
+    ) = playFileOnOutput(
+        file = file,
+        startMs = startMs,
+        fadeIn = fadeIn,
+        targetOutput = null,
+        preOpenedSink = null,
+        onOutputConfirmed = null,
+        onOutputError = null,
+        onPositionMs = onPositionMs,
+        onCompleted = onCompleted,
+        onError = onError
+    )
+
+    internal fun playFileOnOutput(
+        file: File,
+        startMs: Long = 0L,
+        fadeIn: Boolean = false,
+        targetOutput: ResolvedDesktopOutput? = null,
+        preOpenedSink: OpenedDesktopPcmSink? = null,
+        onOutputConfirmed: (() -> Unit)? = null,
+        onOutputError: ((String) -> Unit)? = null,
+        onPositionMs: (Long) -> Unit,
+        onCompleted: () -> Unit,
+        onError: (String) -> Unit
     ) {
         if (!file.exists() || !file.isFile) {
+            closeDetachedResources(preOpenedSink?.sink, null)
             stopInternal()
             onError("Audio file not found: ${file.name}")
             return
         }
 
         val prevSink: DesktopPcmSink?
+        val prevPreOpenedSink: DesktopPcmSink?
         val prevProcess: Process?
         val prevThread: Thread?
         val sessionId: Long
-        val sessionResources = SessionResources()
+        val sessionResources = SessionResources().apply {
+            this.preOpenedSink = preOpenedSink
+        }
         lateinit var thread: Thread
 
         synchronized(lock) {
@@ -247,11 +338,15 @@ class DesktopAudioEngine internal constructor(
             activeProcess = null
             prevThread = workerThread
             workerThread = null
+            prevPreOpenedSink = activeResources?.preOpenedSink?.sink
             activeResources?.let { prev ->
                 prev.sink = null
                 prev.process = null
+                prev.preOpenedSink = null
             }
             activeStreamInfo = null
+            activeOutputFormat = null
+            activeTargetOutputId = null
 
             sessionId = sessionCounter.incrementAndGet()
             activeSessionId = sessionId
@@ -272,8 +367,11 @@ class DesktopAudioEngine internal constructor(
                             file = file,
                             startMs = startMs.coerceAtLeast(0L),
                             fadeIn = fadeIn,
+                            targetOutput = targetOutput,
                             sessionId = sessionId,
                             sessionResources = sessionResources,
+                            onOutputConfirmed = onOutputConfirmed,
+                            onOutputError = onOutputError,
                             onPositionMs = onPositionMs,
                             onCompleted = onCompleted,
                             onError = onError
@@ -283,8 +381,11 @@ class DesktopAudioEngine internal constructor(
                             file = file,
                             startMs = startMs.coerceAtLeast(0L),
                             fadeIn = fadeIn,
+                            targetOutput = targetOutput,
                             sessionId = sessionId,
                             sessionResources = sessionResources,
+                            onOutputConfirmed = onOutputConfirmed,
+                            onOutputError = onOutputError,
                             onPositionMs = onPositionMs,
                             onCompleted = onCompleted,
                             onError = onError
@@ -292,6 +393,13 @@ class DesktopAudioEngine internal constructor(
                     } else {
                         deliverErrorIfCurrent(sessionId, "Cannot decode .$ext without ffmpeg on PATH", onError)
                     }
+                } catch (e: DesktopOutputFailureException) {
+                    deliverOutputErrorIfCurrent(
+                        sessionId = sessionId,
+                        message = e.message ?: "Audio output error",
+                        onOutputError = onOutputError,
+                        onError = onError
+                    )
                 } catch (t: Throwable) {
                     deliverErrorIfCurrent(
                         sessionId,
@@ -307,7 +415,9 @@ class DesktopAudioEngine internal constructor(
             workerThread = thread
         }
 
+        // Stop and close the previous output BEFORE starting the new worker thread to guarantee zero double-audio.
         closeDetachedResources(prevSink, prevProcess)
+        closeDetachedResources(prevPreOpenedSink, null)
         prevThread?.interrupt()
         thread.start()
     }
@@ -347,6 +457,21 @@ class DesktopAudioEngine internal constructor(
         }
     }
 
+    private fun deliverOutputErrorIfCurrent(
+        sessionId: Long,
+        message: String,
+        onOutputError: ((String) -> Unit)?,
+        onError: (String) -> Unit
+    ) {
+        if (isSessionCurrent(sessionId)) {
+            if (onOutputError != null) {
+                onOutputError(message)
+            } else {
+                onError(message)
+            }
+        }
+    }
+
     private fun deliverCompletedIfCurrent(sessionId: Long, onCompleted: () -> Unit) {
         if (isSessionCurrent(sessionId)) {
             onCompleted()
@@ -364,9 +489,37 @@ class DesktopAudioEngine internal constructor(
         }
     }
 
+    private fun takeMatchingPreOpenedSink(
+        sessionId: Long,
+        format: AudioFormat,
+        resources: SessionResources
+    ): DesktopPcmSink? {
+        var mismatched: DesktopPcmSink? = null
+        val matched = synchronized(lock) {
+            if (activeSessionId != sessionId || sessionCounter.get() != sessionId) {
+                mismatched = resources.preOpenedSink?.sink
+                resources.preOpenedSink = null
+                null
+            } else {
+                val candidate = resources.preOpenedSink
+                resources.preOpenedSink = null
+                if (candidate != null && candidate.format.matches(format)) {
+                    candidate.sink
+                } else {
+                    mismatched = candidate?.sink
+                    null
+                }
+            }
+        }
+        closeDetachedResources(mismatched, null)
+        return matched
+    }
+
     private fun attachSinkAndStreamInfo(
         sessionId: Long,
         sink: DesktopPcmSink,
+        format: AudioFormat,
+        targetOutputId: String?,
         streamInfo: ActiveStreamChannelInfo,
         resources: SessionResources
     ): Boolean {
@@ -375,6 +528,8 @@ class DesktopAudioEngine internal constructor(
                 return false
             }
             activeSink = sink
+            activeOutputFormat = format
+            activeTargetOutputId = targetOutputId
             activeStreamInfo = streamInfo
             resources.sink = sink
             return true
@@ -383,6 +538,7 @@ class DesktopAudioEngine internal constructor(
 
     private fun stopInternal() {
         val sinkToClose: DesktopPcmSink?
+        val preOpenedToClose: DesktopPcmSink?
         val processToKill: Process?
         val threadToInterrupt: Thread?
         synchronized(lock) {
@@ -392,36 +548,46 @@ class DesktopAudioEngine internal constructor(
             transportState.set(TRANSPORT_PAUSED)
             pendingFadeCommand.set(FADE_CMD_NONE)
             activeStreamInfo = null
+            activeOutputFormat = null
+            activeTargetOutputId = null
             sinkToClose = activeSink
             activeSink = null
             processToKill = activeProcess
             activeProcess = null
+            preOpenedToClose = activeResources?.preOpenedSink?.sink
             activeResources?.let { prev ->
                 prev.sink = null
                 prev.process = null
+                prev.preOpenedSink = null
             }
             activeResources = null
             threadToInterrupt = workerThread
             workerThread = null
         }
         closeDetachedResources(sinkToClose, processToKill)
+        closeDetachedResources(preOpenedToClose, null)
         threadToInterrupt?.interrupt()
     }
 
     private fun releaseSessionResources(sessionId: Long, resources: SessionResources) {
         val sinkToClose: DesktopPcmSink?
+        val preOpenedToClose: DesktopPcmSink?
         val processToKill: Process?
         synchronized(lock) {
             val isOwner = activeSessionId == sessionId && sessionCounter.get() == sessionId
             if (isOwner) {
                 activeSessionId = 0L
                 streamActive = false
+                activeOutputFormat = null
+                activeTargetOutputId = null
                 sinkToClose = activeSink ?: resources.sink
                 activeSink = null
                 processToKill = activeProcess ?: resources.process
                 activeProcess = null
+                preOpenedToClose = resources.preOpenedSink?.sink
                 resources.sink = null
                 resources.process = null
+                resources.preOpenedSink = null
                 if (activeResources === resources) {
                     activeResources = null
                 }
@@ -434,11 +600,14 @@ class DesktopAudioEngine internal constructor(
                 // Only clean up any un-detached local references owned by this stale session.
                 sinkToClose = resources.sink
                 processToKill = resources.process
+                preOpenedToClose = resources.preOpenedSink?.sink
                 resources.sink = null
                 resources.process = null
+                resources.preOpenedSink = null
             }
         }
         closeDetachedResources(sinkToClose, processToKill)
+        closeDetachedResources(preOpenedToClose, null)
     }
 
     private fun closeDetachedResources(sink: DesktopPcmSink?, process: Process?) {
@@ -457,8 +626,11 @@ class DesktopAudioEngine internal constructor(
         file: File,
         startMs: Long,
         fadeIn: Boolean,
+        targetOutput: ResolvedDesktopOutput?,
         sessionId: Long,
         sessionResources: SessionResources,
+        onOutputConfirmed: (() -> Unit)?,
+        onOutputError: ((String) -> Unit)?,
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
         onError: (String) -> Unit
@@ -536,11 +708,18 @@ class DesktopAudioEngine internal constructor(
         }
 
         val probe = probeSnapshot.get() ?: synchronized(parserLock) { stderrParser.snapshot() }
-        val sink = sinkFactory.open(format) ?: run {
-            runCatching { process.destroyForcibly() }
-            deliverErrorIfCurrent(sessionId, "No available desktop audio output device", onError)
-            return
-        }
+        val sink = takeMatchingPreOpenedSink(sessionId, format, sessionResources)
+            ?: openSinkForTarget(format, targetOutput)
+            ?: run {
+                runCatching { process.destroyForcibly() }
+                deliverOutputErrorIfCurrent(
+                    sessionId = sessionId,
+                    message = "No available desktop audio output device",
+                    onOutputError = onOutputError,
+                    onError = onError
+                )
+                return
+            }
 
         val streamInfo = ActiveStreamChannelInfo(
             sourceChannels = probe.sourceChannels,
@@ -549,9 +728,20 @@ class DesktopAudioEngine internal constructor(
             decoderBackend = DesktopDecoderBackend.FFMPEG,
             selectedStreamId = probe.selectedStreamId
         )
-        if (!attachSinkAndStreamInfo(sessionId, sink, streamInfo, sessionResources)) {
+        if (!attachSinkAndStreamInfo(
+                sessionId = sessionId,
+                sink = sink,
+                format = format,
+                targetOutputId = targetOutput?.device?.id,
+                streamInfo = streamInfo,
+                resources = sessionResources
+            )
+        ) {
             closeDetachedResources(sink, null)
             return
+        }
+        if (isSessionCurrent(sessionId)) {
+            onOutputConfirmed?.invoke()
         }
 
         val completedNormally = pumpPcmStream(
@@ -583,8 +773,11 @@ class DesktopAudioEngine internal constructor(
         file: File,
         startMs: Long,
         fadeIn: Boolean,
+        targetOutput: ResolvedDesktopOutput?,
         sessionId: Long,
         sessionResources: SessionResources,
+        onOutputConfirmed: (() -> Unit)?,
+        onOutputError: ((String) -> Unit)?,
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
         onError: (String) -> Unit
@@ -611,10 +804,17 @@ class DesktopAudioEngine internal constructor(
                 }
                 if (!isSessionCurrent(sessionId)) return
 
-                val sink = sinkFactory.open(targetFormat) ?: run {
-                    deliverErrorIfCurrent(sessionId, "No available desktop audio output device", onError)
-                    return
-                }
+                val sink = takeMatchingPreOpenedSink(sessionId, targetFormat, sessionResources)
+                    ?: openSinkForTarget(targetFormat, targetOutput)
+                    ?: run {
+                        deliverOutputErrorIfCurrent(
+                            sessionId = sessionId,
+                            message = "No available desktop audio output device",
+                            onOutputError = onOutputError,
+                            onError = onError
+                        )
+                        return
+                    }
                 val streamInfo = ActiveStreamChannelInfo(
                     sourceChannels = sourceChannels,
                     outputChannels = outputChannels,
@@ -622,9 +822,20 @@ class DesktopAudioEngine internal constructor(
                     decoderBackend = DesktopDecoderBackend.JAVA_SOUND,
                     selectedStreamId = null
                 )
-                if (!attachSinkAndStreamInfo(sessionId, sink, streamInfo, sessionResources)) {
+                if (!attachSinkAndStreamInfo(
+                        sessionId = sessionId,
+                        sink = sink,
+                        format = targetFormat,
+                        targetOutputId = targetOutput?.device?.id,
+                        streamInfo = streamInfo,
+                        resources = sessionResources
+                    )
+                ) {
                     closeDetachedResources(sink, null)
                     return
+                }
+                if (isSessionCurrent(sessionId)) {
+                    onOutputConfirmed?.invoke()
                 }
 
                 val completedNormally = pumpPcmStream(
@@ -696,7 +907,15 @@ class DesktopAudioEngine internal constructor(
         var lastReportMs = 0L
 
         if (!isSessionCurrent(sessionId)) return false
-        sink.start()
+        try {
+            sink.start()
+        } catch (t: Throwable) {
+            if (!isSessionCurrent(sessionId)) return false
+            throw DesktopOutputFailureException(
+                "Audio output failed to start: ${t.message ?: t.javaClass.simpleName}",
+                t
+            )
+        }
         while (isSessionCurrent(sessionId)) {
             when (pendingFadeCommand.getAndSet(FADE_CMD_NONE)) {
                 FADE_CMD_FADE_IN -> fadeEnvelope.startFadeIn(AudioFadeEnvelope.DEFAULT_PLAY_FADE_IN_MS)
@@ -749,8 +968,19 @@ class DesktopAudioEngine internal constructor(
                     channels = outputChannels
                 )
 
-                sink.write(buffer, 0, alignedBytes)
+                val written = try {
+                    sink.write(buffer, 0, alignedBytes)
+                } catch (t: Throwable) {
+                    if (!isSessionCurrent(sessionId)) return false
+                    throw DesktopOutputFailureException(
+                        "Audio output disconnected or failed: ${t.message ?: t.javaClass.simpleName}",
+                        t
+                    )
+                }
                 if (!isSessionCurrent(sessionId)) return false
+                if (written <= 0 && !sink.isOpen && transportState.get() != TRANSPORT_PAUSED) {
+                    throw DesktopOutputFailureException("Audio output device disconnected")
+                }
                 bytesWritten += alignedBytes
 
                 val posMs = startMs + ((bytesWritten / frameBytes) * 1000L) / sampleRate
@@ -798,6 +1028,13 @@ class DesktopAudioEngine internal constructor(
         private const val FADE_CMD_FADE_OUT = 2
         private const val FADE_CMD_IMMEDIATE_FULL = 3
         private const val FADE_CMD_IMMEDIATE_PAUSE = 4
+
+        private val PROBE_FORMATS: List<AudioFormat> = listOf(
+            AudioFormat(AudioFormat.Encoding.PCM_SIGNED, 48_000f, 16, 2, 4, 48_000f, false),
+            AudioFormat(AudioFormat.Encoding.PCM_SIGNED, 44_100f, 16, 2, 4, 44_100f, false),
+            AudioFormat(AudioFormat.Encoding.PCM_SIGNED, 48_000f, 16, 1, 2, 48_000f, false),
+            AudioFormat(AudioFormat.Encoding.PCM_SIGNED, 44_100f, 16, 1, 2, 44_100f, false)
+        )
 
         fun resolveFfmpegExecutable(): String? {
             val binaryName = if (DesktopAppPaths.isWindows) "ffmpeg.exe" else "ffmpeg"

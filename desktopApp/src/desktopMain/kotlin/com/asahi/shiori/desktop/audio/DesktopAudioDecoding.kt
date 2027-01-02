@@ -5,6 +5,7 @@ import java.util.ArrayDeque
 import java.util.Locale
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
 
 /**
@@ -48,17 +49,52 @@ internal interface DesktopPcmSink : AutoCloseable {
     fun drain()
     fun flush()
     override fun close()
+    val isOpen: Boolean
+        get() = true
 }
 
 internal fun interface DesktopPcmSinkFactory {
     fun open(format: AudioFormat): DesktopPcmSink?
 }
 
-internal object JavaSoundPcmSinkFactory : DesktopPcmSinkFactory {
-    override fun open(format: AudioFormat): DesktopPcmSink? {
+/**
+ * Extended desktop sink provider capable of opening a [DesktopPcmSink] targeting a specific
+ * [ResolvedDesktopOutput] (or `null` for system default).
+ */
+internal interface DesktopAudioSinkProvider : DesktopPcmSinkFactory {
+    fun open(format: AudioFormat, targetOutput: ResolvedDesktopOutput?): DesktopPcmSink?
+
+    val supportsDirectOutputSelection: Boolean
+        get() = true
+
+    override fun open(format: AudioFormat): DesktopPcmSink? = open(format, targetOutput = null)
+}
+
+internal data class OpenedDesktopPcmSink(
+    val sink: DesktopPcmSink,
+    val format: AudioFormat
+)
+
+internal class DesktopOutputFailureException(
+    message: String,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
+
+internal object JavaSoundPcmSinkFactory : DesktopAudioSinkProvider {
+    override fun open(format: AudioFormat, targetOutput: ResolvedDesktopOutput?): DesktopPcmSink? {
         val line = runCatching {
-            AudioSystem.getSourceDataLine(format).apply {
-                open(format, 8192)
+            if (targetOutput == null) {
+                AudioSystem.getSourceDataLine(format).apply {
+                    open(format, 8192)
+                }
+            } else {
+                val mixerInfo = targetOutput.descriptor.mixerInfo ?: return null
+                val mixer = AudioSystem.getMixer(mixerInfo)
+                val lineInfo = DataLine.Info(SourceDataLine::class.java, format)
+                if (!mixer.isLineSupported(lineInfo)) return null
+                val sourceLine = mixer.getLine(lineInfo) as? SourceDataLine ?: return null
+                sourceLine.open(format, 8192)
+                sourceLine
             }
         }.getOrNull() ?: return null
         return SourceDataLinePcmSink(line)
@@ -67,6 +103,9 @@ internal object JavaSoundPcmSinkFactory : DesktopPcmSinkFactory {
     private class SourceDataLinePcmSink(
         private val line: SourceDataLine
     ) : DesktopPcmSink {
+        override val isOpen: Boolean
+            get() = line.isOpen
+
         override fun start() {
             line.start()
         }
