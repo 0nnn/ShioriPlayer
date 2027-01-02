@@ -64,6 +64,8 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.asahi.shiori.desktop.audio.DesktopAudioEngine
+import com.asahi.shiori.desktop.audio.DesktopOutputNotice
+import com.asahi.shiori.desktop.audio.DesktopOutputNoticeKind
 import com.asahi.shiori.desktop.audio.DesktopPlaybackController
 import com.asahi.shiori.desktop.data.DesktopAppPaths
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
@@ -92,6 +94,8 @@ import com.asahi.shiori.ui.screens.ShioriWorkspaceScreen
 import com.asahi.shiori.ui.screens.WorkspaceShortcutController
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.strings.ShioriLanguage
+import com.asahi.shiori.ui.strings.ShioriStrings
+import com.asahi.shiori.ui.strings.resolveShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -304,6 +308,26 @@ fun main(args: Array<String>) {
     }
 }
 
+internal fun formatDesktopOutputBanner(
+    notice: DesktopOutputNotice?,
+    lastError: String?,
+    strings: ShioriStrings
+): String? {
+    if (notice == null) return lastError
+    val name = notice.deviceName?.takeIf { it.isNotBlank() }
+    return when (notice.kind) {
+        DesktopOutputNoticeKind.DEVICE_DISCONNECTED ->
+            if (name != null) strings.outputDisconnectedNamedFormat(name)
+            else strings.outputDisconnectedUnknown
+        DesktopOutputNoticeKind.DEVICE_GONE -> strings.outputDeviceGone
+        DesktopOutputNoticeKind.SWITCH_FAILED ->
+            if (name != null) strings.outputSwitchFailedNamedFormat(name)
+            else strings.outputSwitchFailed
+        DesktopOutputNoticeKind.OUTPUT_FAILED ->
+            notice.detail?.takeIf { it.isNotBlank() } ?: strings.outputSwitchFailed
+    }
+}
+
 @Composable
 fun ShioriDesktopApp(
     settingsStore: DesktopSettingsStore,
@@ -321,8 +345,13 @@ fun ShioriDesktopApp(
     val appSettings by settingsStore.settings.collectAsState()
     val credentialPersistenceAvailable by settingsStore.credentialPersistenceAvailable.collectAsState()
     val lastError by playbackController.lastError.collectAsState()
+    val outputNotice by playbackController.outputNotice.collectAsState()
     val language = remember(persistedConfig.appLanguage) {
         ShioriLanguage.fromStored(persistedConfig.appLanguage)
+    }
+    val resolvedStrings = remember(language) { resolveShioriStrings(language) }
+    val effectiveErrorBanner = remember(outputNotice, lastError, resolvedStrings) {
+        formatDesktopOutputBanner(outputNotice, lastError, resolvedStrings)
     }
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
@@ -384,7 +413,13 @@ fun ShioriDesktopApp(
                     libraryPort = libraryRepo,
                     settingsPort = settingsStore,
                     language = language,
-                    errorBanner = lastError,
+                    errorBanner = effectiveErrorBanner,
+                    onDismissErrorBanner = { playbackController.clearLastError() },
+                    onRefreshAudioOutputs = {
+                        scope.launch(Dispatchers.IO) {
+                            playbackController.refreshAudioOutputs()
+                        }
+                    },
                     showVolumeSlider = true,
                     shortcutController = shortcutController,
                     emptyState = {

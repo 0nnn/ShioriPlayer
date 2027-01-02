@@ -12,6 +12,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,7 +55,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.asahi.shiori.domain.LibraryAggregator
@@ -78,10 +81,14 @@ import com.asahi.shiori.ui.library.ArtistsContent
 import com.asahi.shiori.ui.library.PlaylistsContent
 import com.asahi.shiori.ui.library.TrackListContent
 import com.asahi.shiori.ui.lyrics.lyricStyle
+import com.asahi.shiori.ui.nowplaying.AudioOutputPickerPopover
 import com.asahi.shiori.ui.nowplaying.MoreMenuPage
 import com.asahi.shiori.ui.nowplaying.NowPlayingLandscapeLayout
 import com.asahi.shiori.ui.nowplaying.NowPlayingMoreSheetContent
 import com.asahi.shiori.ui.nowplaying.NowPlayingPage
+import com.asahi.shiori.ui.nowplaying.OutputButtonClickAction
+import com.asahi.shiori.ui.nowplaying.resolveConfirmedActiveOutputName
+import com.asahi.shiori.ui.nowplaying.resolveOutputButtonClickAction
 import com.asahi.shiori.ui.shell.ShioriAdaptiveShell
 import com.asahi.shiori.ui.shell.ShioriNavDestination
 import com.asahi.shiori.ui.shell.ShioriShellLabels
@@ -129,6 +136,8 @@ fun ShioriWorkspaceScreen(
     settingsPort: SettingsPort,
     language: ShioriLanguage = ShioriLanguage.AUTO,
     errorBanner: String? = null,
+    onDismissErrorBanner: (() -> Unit)? = null,
+    onRefreshAudioOutputs: () -> Unit = {},
     showVolumeSlider: Boolean = true,
     emptyState: @Composable () -> Unit = {},
     settingsContent: @Composable () -> Unit = {},
@@ -370,20 +379,41 @@ fun ShioriWorkspaceScreen(
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         if (!errorBanner.isNullOrBlank()) {
                                             val errShape = remember { FlamingoRoundedCornerShape(12.dp) }
-                                            Box(
+                                            Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 20.dp, vertical = 6.dp)
                                                     .clip(errShape)
                                                     .background(colors.primary.copy(alpha = 0.14f))
-                                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
                                                 Text(
                                                     text = errorBanner,
                                                     color = colors.primary,
                                                     fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
                                                 )
+                                                if (onDismissErrorBanner != null) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(24.dp)
+                                                            .clip(FlamingoRoundedCornerShape(6.dp))
+                                                            .clickable(role = Role.Button, onClick = onDismissErrorBanner),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = ShioriIcons.Close,
+                                                            contentDescription = strings.outputDismissNotice,
+                                                            tint = colors.primary,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -670,6 +700,9 @@ fun ShioriWorkspaceScreen(
                                 settings = settings,
                                 playlists = playlists,
                                 favoriteUris = favoriteUris,
+                                errorBanner = errorBanner,
+                                onDismissErrorBanner = onDismissErrorBanner,
+                                onRefreshAudioOutputs = onRefreshAudioOutputs,
                                 onToggleFavorite = onToggleFavorite,
                                 onAddToPlaylist = onAddToPlaylist,
                                 onCollapse = { nowPlayingExpanded = false },
@@ -726,6 +759,9 @@ private fun LocalPositionNowPlayingOverlay(
     settings: com.asahi.shiori.domain.model.AppSettings,
     playlists: List<MediaPlaylist>,
     favoriteUris: Set<String>,
+    errorBanner: String?,
+    onDismissErrorBanner: (() -> Unit)?,
+    onRefreshAudioOutputs: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onAddToPlaylist: (Long, String) -> Unit,
     onCollapse: () -> Unit,
@@ -735,7 +771,11 @@ private fun LocalPositionNowPlayingOverlay(
     val currentTrack = state.currentTrack ?: return
     val positionMs by playbackPort.positionMs.collectAsState()
     val sleepTimerState by playbackPort.sleepTimerState.collectAsState()
+    val audioOutput by playbackPort.audioOutput.collectAsState()
     val strings = LocalShioriStrings.current
+    val confirmedActiveOutputName = remember(audioOutput) {
+        resolveConfirmedActiveOutputName(audioOutput)
+    }
 
     var currentPage by remember(settings.fullScreenStaticCover) {
         mutableStateOf(if (settings.fullScreenStaticCover) NowPlayingPage.ALBUM else NowPlayingPage.LYRIC)
@@ -791,7 +831,7 @@ private fun LocalPositionNowPlayingOverlay(
             shuffleEnabled = state.shuffleEnabled,
             repeatMode = state.repeatMode,
             volumeFraction = state.volume,
-            activeOutputDevice = null,
+            activeOutputDevice = confirmedActiveOutputName,
             onDismiss = onCollapse,
             onToggleFavorite = { onToggleFavorite(currentTrack.uri) },
             onMoreClick = {
@@ -811,7 +851,15 @@ private fun LocalPositionNowPlayingOverlay(
             onVolumeChange = playbackPort::setVolume,
             onOpenOutputSwitcher = {
                 showMoreSheet = false
-                showOutputPopover = !showOutputPopover
+                when (resolveOutputButtonClickAction(audioOutput.selection)) {
+                    OutputButtonClickAction.OPEN_SYSTEM_PICKER -> {
+                        showOutputPopover = false
+                        playbackPort.openOutputPicker()
+                    }
+                    OutputButtonClickAction.TOGGLE_POPOVER -> {
+                        showOutputPopover = !showOutputPopover
+                    }
+                }
             },
             onToggleLyricPage = {
                 currentPage = if (settings.fullScreenStaticCover && currentPage == NowPlayingPage.LYRIC) {
@@ -835,54 +883,69 @@ private fun LocalPositionNowPlayingOverlay(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Observable error / output-disconnect notice visible in NowPlaying even when output popover is closed.
         AnimatedVisibility(
-            visible = showOutputPopover,
+            visible = !errorBanner.isNullOrBlank() && !showOutputPopover,
             enter = fadeIn(ShioriMotion.lyricalTween(180)),
             exit = fadeOut(ShioriMotion.lyricalTween(160)),
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 36.dp, bottom = 84.dp)
+                .align(Alignment.TopCenter)
+                .padding(top = 18.dp, start = 24.dp, end = 24.dp)
         ) {
-            val popoverShape = remember { FlamingoRoundedCornerShape(16.dp) }
-            Column(
+            val noticeShape = remember { FlamingoRoundedCornerShape(14.dp) }
+            Row(
                 modifier = Modifier
-                    .widthIn(max = 300.dp)
-                    .shadow(18.dp, popoverShape, spotColor = Color.Black.copy(alpha = 0.45f))
-                    .clip(popoverShape)
-                    .background(Color(0xE01C1D24), popoverShape)
-                    .hairlineBorder(popoverShape, color = Color.White.copy(alpha = 0.16f))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .widthIn(max = 520.dp)
+                    .shadow(14.dp, noticeShape, spotColor = Color.Black.copy(alpha = 0.45f))
+                    .clip(noticeShape)
+                    .background(Color(0xE62A1B1E), noticeShape)
+                    .hairlineBorder(noticeShape, color = Color(0x55FF8A8A))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = ShioriIcons.Devices,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.90f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = strings.outputCardTitle,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.95f)
-                    )
-                }
+                Icon(
+                    imageVector = ShioriIcons.Devices,
+                    contentDescription = null,
+                    tint = Color(0xFFFFB4B4),
+                    modifier = Modifier.size(16.dp)
+                )
                 Text(
-                    text = strings.outputLocalDevice,
+                    text = errorBanner.orEmpty(),
                     fontSize = 12.5.sp,
-                    color = Color.White.copy(alpha = 0.78f)
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White.copy(alpha = 0.94f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                Text(
-                    text = strings.outputConnectHint,
-                    fontSize = 11.5.sp,
-                    color = Color.White.copy(alpha = 0.50f)
-                )
+                if (onDismissErrorBanner != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(FlamingoRoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClick = onDismissErrorBanner),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = ShioriIcons.Close,
+                            contentDescription = strings.outputDismissNotice,
+                            tint = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
         }
+
+        AudioOutputPickerPopover(
+            visible = showOutputPopover,
+            audioOutput = audioOutput,
+            playbackPort = playbackPort,
+            onRefreshOutputs = onRefreshAudioOutputs,
+            onDismiss = { showOutputPopover = false },
+            externalNotice = errorBanner
+        )
 
         NowPlayingMoreSheetContent(
             visible = showMoreSheet,
