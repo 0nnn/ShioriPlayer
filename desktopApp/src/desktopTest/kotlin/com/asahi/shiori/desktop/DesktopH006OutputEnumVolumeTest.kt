@@ -267,6 +267,7 @@ class DesktopH006OutputEnumVolumeTest {
             // Non-finite values MUST be rejected without mutating state, engine gain, or persisted config.
             for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
                 controller.setVolume(bad)
+                controller.awaitVolumePersistenceForTest()
                 assertEquals("State volume must ignore $bad", 0.45f, controller.state.value.volume, 0.0001f)
                 assertEquals("Engine gain must ignore $bad", 0.45f, engine.currentLinearGain, 0.0001f)
                 assertEquals("Persisted volume must ignore $bad", 0.45f, store.config.value.volume, 0.0001f)
@@ -274,17 +275,20 @@ class DesktopH006OutputEnumVolumeTest {
 
             // Finite out-of-range values MUST clamp cleanly to 0..1.
             controller.setVolume(-0.75f)
+            controller.awaitVolumePersistenceForTest()
             assertEquals(0f, controller.state.value.volume, 0.0001f)
             assertEquals(0f, engine.currentLinearGain, 0.0001f)
             assertEquals(0f, store.config.value.volume, 0.0001f)
 
             controller.setVolume(2.5f)
+            controller.awaitVolumePersistenceForTest()
             assertEquals(1f, controller.state.value.volume, 0.0001f)
             assertEquals(1f, engine.currentLinearGain, 0.0001f)
             assertEquals(1f, store.config.value.volume, 0.0001f)
 
             // Valid mid-range value persists cleanly.
             controller.setVolume(0.62f)
+            controller.awaitVolumePersistenceForTest()
             assertEquals(0.62f, controller.state.value.volume, 0.0001f)
             assertEquals(0.62f, engine.currentLinearGain, 0.0001f)
             assertEquals(0.62f, store.config.value.volume, 0.0001f)

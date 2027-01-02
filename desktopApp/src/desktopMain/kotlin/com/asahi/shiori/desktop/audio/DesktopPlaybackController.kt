@@ -70,8 +70,11 @@ class DesktopPlaybackController(
 
     private val sessionLock = Any()
     private val snapshotWriteLock = Any()
+    private val volumePersistLock = Any()
     private val snapshotSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private var snapshotSaveJob: Job? = null
+    private var pendingVolumePersist: Float? = null
+    private var volumePersistJob: Job? = null
     private var queueEntries: List<PlaybackQueueEntry> = emptyList()
     private var currentEntryId: String? = null
     private var sessionGeneration: Long = 0L
@@ -504,11 +507,46 @@ class DesktopPlaybackController(
 
     override fun setVolume(volume: Float) {
         if (!volume.isFinite()) return
-        val clamped = volume.coerceIn(0f, 1f)
+        val clamped = volume.coerceIn(0f, 1f).let { if (it == 0f) 0f else it }
         _state.update { it.copy(volume = clamped) }
         applyEffectiveGain(_state.value.currentTrack, clamped)
-        scope.launch {
-            settingsStore.updateConfig { it.copy(volume = clamped) }
+        enqueueVolumePersist(clamped)
+    }
+
+    private fun enqueueVolumePersist(volume: Float) {
+        val jobToStart: Job? = synchronized(volumePersistLock) {
+            pendingVolumePersist = volume
+            if (volumePersistJob?.isActive == true) {
+                null
+            } else {
+                val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    while (true) {
+                        val target = synchronized(volumePersistLock) {
+                            val next = pendingVolumePersist
+                            pendingVolumePersist = null
+                            if (next == null) {
+                                volumePersistJob = null
+                            }
+                            next
+                        } ?: break
+                        settingsStore.updateConfig { it.copy(volume = target) }
+                    }
+                }
+                volumePersistJob = job
+                job
+            }
+        }
+        jobToStart?.start()
+    }
+
+    internal suspend fun awaitVolumePersistenceForTest() {
+        while (true) {
+            val job = synchronized(volumePersistLock) { volumePersistJob } ?: return
+            job.join()
+            val stillPending = synchronized(volumePersistLock) {
+                pendingVolumePersist != null || volumePersistJob?.isActive == true
+            }
+            if (!stillPending) return
         }
     }
 
