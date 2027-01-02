@@ -100,8 +100,9 @@ object PcmByteBufferDsp {
                 output.putShort(newL.toShort())
                 output.putShort(newR.toShort())
                 if (meteringEnabled) {
-                    val mono = (newL + newR) * (0.5f / 32768f)
-                    sumSq += (mono * mono).toDouble()
+                    val nL = newL / 32768f
+                    val nR = newR / 32768f
+                    sumSq += ((nL * nL + nR * nR) * 0.5f).toDouble()
                     frames++
                 }
             }
@@ -163,8 +164,7 @@ object PcmByteBufferDsp {
                 output.putFloat(newL)
                 output.putFloat(newR)
                 if (meteringEnabled) {
-                    val mono = (newL + newR) * 0.5f
-                    sumSq += (mono * mono).toDouble()
+                    sumSq += ((newL * newL + newR * newR) * 0.5f).toDouble()
                     frames++
                 }
             }
