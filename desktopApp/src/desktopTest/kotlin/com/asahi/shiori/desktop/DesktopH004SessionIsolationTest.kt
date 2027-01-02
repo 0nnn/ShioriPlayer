@@ -971,7 +971,7 @@ class DesktopH004SessionIsolationTest {
         val releaseAll = ArrayList<CountDownLatch>()
         try {
             val wavA = File(tempDir, "track_a.wav").also { writeToneWav(it, channels = 1, durationMs = 200) }
-            val wavB = File(tempDir, "track_b.wav").also { writeToneWav(it, channels = 2, durationMs = 200) }
+            val wavB = File(tempDir, "track_b.wav").also { writeToneWav(it, channels = 2, durationMs = 400) }
 
             val store = DesktopSettingsStore(
                 file = File(tempDir, "settings.json"),
