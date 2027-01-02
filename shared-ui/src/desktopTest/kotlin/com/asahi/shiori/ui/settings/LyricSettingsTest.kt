@@ -19,16 +19,35 @@ class LyricSettingsTest {
     }
 
     @Test
-    fun previewUsesSourceAndProcessingOptions() {
-        val raw = previewLyrics(embeddedFirst = true, clean = false, filterCredits = false)
-        val clean = previewLyrics(embeddedFirst = true, clean = true, filterCredits = true)
-        val external = previewLyrics(embeddedFirst = false, clean = true, filterCredits = true)
-        assertEquals(3, raw.lines.size)
-        assertEquals(2, clean.lines.size)
-        assertTrue(raw.lines.first().plainText.contains("(ひかり)"))
-        assertFalse(clean.lines.first().plainText.contains("(ひかり)"))
-        assertTrue(clean.hasTranslation && clean.hasRuby)
-        assertNotEquals(clean.lines.first().plainText, external.lines.first().plainText)
+    fun previewFollowsThemeAndKeepsTheTranslatedName() {
+        for (dark in listOf(false, true)) {
+            val raw = previewLyrics(dark, clean = false, filterCredits = false)
+            val clean = previewLyrics(dark, clean = true, filterCredits = true)
+            assertEquals(3, raw.lines.size)
+            assertEquals("作曲：Shiori", raw.lines.first().plainText)
+            assertTrue(raw.lines[1].plainText.contains(if (dark) "(かぜ)" else "(ひかり)"))
+            assertEquals(2, clean.lines.size)
+            assertEquals(if (dark) "夜の風がページをめくる" else "朝の光をページに挟む",
+                clean.lines.first().plainText)
+            assertEquals(if (dark) "夜风翻过书页" else "把晨光夹进书页里", clean.lines.first().translation)
+            assertEquals("栞はここに", clean.lines.last().plainText)
+            assertEquals("栞(Shiori)就在这里", clean.lines.last().translation)
+            assertTrue(clean.lines.all { it.hasRuby && it.hasTranslation })
+        }
+    }
+
+    @Test
+    fun previewSelectionSurvivesThemeAndCreditChanges() {
+        val full = previewLyrics(isDark = false, clean = true, filterCredits = false)
+        val filtered = previewLyrics(isDark = true, clean = true, filterCredits = true)
+        assertEquals(1, previewLineIndex(full))
+        assertEquals(0, previewLineIndex(filtered))
+        val last = full.lines.last().startMs
+        assertEquals(1, previewLineIndex(filtered, last))
+        assertEquals(2, previewLineIndex(full, filtered.lines.last().startMs))
+        val fallback = filtered.lines[previewLineIndex(filtered, full.lines.first().startMs)]
+        assertEquals(full.lines[1].startMs, fallback.startMs)
+        assertEquals(1, previewLineIndex(full, fallback.startMs))
     }
 
     @Test

@@ -123,21 +123,26 @@ fun LyricSettingsContent(
     }
 }
 
-// Independent sample sources keep preview seeks and parsing out of the playback session.
-internal fun previewLyrics(embeddedFirst: Boolean, clean: Boolean, filterCredits: Boolean): ParsedLyrics {
+// Keep the credit shorter than the intro threshold so filtering it leaves no interlude.
+private const val FIRST_VERSE_MS = 2_000L
+
+internal fun previewLineIndex(lyrics: ParsedLyrics, positionMs: Long = FIRST_VERSE_MS): Int =
+    lyrics.lines.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
+
+internal fun previewLyrics(isDark: Boolean, clean: Boolean, filterCredits: Boolean): ParsedLyrics {
     fun line(start: Long, text: String, translation: String? = null): LyricLine {
         val parsed = FuriganaParser.parse(text)
         return LyricLine(start, start + 4000L, parsed.plainText, rubies = parsed.rubies, translation = translation)
     }
-    val first = if (embeddedFirst) {
-        line(0, "{朝|あさ}の{光|ひかり}(ひかり)をページに{挟|はさ}む", "把晨光夹进书页里")
+    val first = if (isDark) {
+        line(FIRST_VERSE_MS, "{夜|よる}の{風|かぜ}(かぜ)がページをめくる", "夜风翻过书页")
     } else {
-        line(0, "{夜|よる}の{風|かぜ}(かぜ)がページをめくる", "夜风翻过书页")
+        line(FIRST_VERSE_MS, "{朝|あさ}の{光|ひかり}(ひかり)をページに{挟|はさ}む", "把晨光夹进书页里")
     }
     val lyrics = ParsedLyrics.fromLines(listOf(
+        LyricLine(0L, FIRST_VERSE_MS, "作曲：Shiori"),
         first,
-        line(4000, "{栞|しおり}はここに", "书签就在这里"),
-        line(8000, "作曲：Shiori")
+        line(first.endMs, "{栞|しおり}はここに", "栞(Shiori)就在这里")
     ))
     val filtered = if (filterCredits) LyricCreditFilter.filter(lyrics) else lyrics
     return if (clean) RedundantRubyCleaner.clean(filtered) else filtered
@@ -146,12 +151,16 @@ internal fun previewLyrics(embeddedFirst: Boolean, clean: Boolean, filterCredits
 @Composable
 private fun LyricPreview(settings: AppSettings) {
     val s = LocalShioriStrings.current
-    val lyrics = remember(settings.embeddedLyricsFirst, settings.lyricCleanRedundantRuby, settings.lyricFilterCredits) {
-        previewLyrics(settings.embeddedLyricsFirst, settings.lyricCleanRedundantRuby, settings.lyricFilterCredits)
+    val isDark = FlamingoTheme.colors.isDark
+    val lyrics = remember(isDark, settings.lyricCleanRedundantRuby, settings.lyricFilterCredits) {
+        previewLyrics(isDark, settings.lyricCleanRedundantRuby, settings.lyricFilterCredits)
     }
-    var active by remember(lyrics) { mutableIntStateOf(0) }
-    val seek: (Long) -> Unit = { time -> active = lyrics.lines.indexOfLast { it.startMs <= time }.coerceAtLeast(0) }
+    // Line timestamps stay stable when filtering shifts the visible indices.
+    var selectedMs by remember { mutableLongStateOf(FIRST_VERSE_MS) }
+    val active = previewLineIndex(lyrics, selectedMs)
     val position = lyrics.lines[active].startMs
+    if (position != selectedMs) SideEffect { selectedMs = position }
+    val seek: (Long) -> Unit = { selectedMs = it }
     val config = settings.lyricStyle()
     var vertical by remember(settings.landscapeVerticalCjkEnabled) {
         mutableStateOf(settings.landscapeVerticalCjkEnabled)
