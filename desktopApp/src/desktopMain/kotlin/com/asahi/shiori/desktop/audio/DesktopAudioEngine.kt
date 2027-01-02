@@ -10,11 +10,13 @@ import com.asahi.shiori.playback.VocalAttenuationDsp
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
-import javax.sound.sampled.SourceDataLine
 
 /**
  * Desktop audio math facade delegating to `:shared-core` [ReplayGainCalculator] and [GainRampProcessor].
@@ -50,12 +52,32 @@ object DesktopAudioMath {
 /**
  * Cross-platform JVM Desktop PCM audio sink supporting Windows x64, Linux amd64, and Linux arm64:
  * - Primary universal path: pipes sample-accurate PCM from `ffmpeg` into `javax.sound.sampled.SourceDataLine`
- *   (decodes FLAC, ALAC, MP3, AAC/M4A, OGG, OPUS, WAV, AIFF, WMA, DSF, APE, WavPack).
+ *   (decodes FLAC, ALAC, MP3, AAC/M4A, OGG, OPUS, WAV, AIFF, WMA, DSF, APE, WavPack), while preserving the
+ *   selected source audio stream's original channel count before `-ac 2` output formatting.
  * - Zero-dependency fallback: decodes standard PCM WAV/AIFF directly through JavaSound when `ffmpeg` is absent.
  * - Real-time DSP chain shared with Android via `:shared-core`:
- *   [VocalAttenuationDsp] (stereo-only) -> [GainRampProcessor] -> [AudioFadeEnvelope].
+ *   [VocalAttenuationDsp] (strictly stereo source + stereo output only; bypassed for mono, surround, or unknown)
+ *   -> [GainRampProcessor] -> [AudioFadeEnvelope].
  */
-class DesktopAudioEngine : AutoCloseable {
+class DesktopAudioEngine internal constructor(
+    private val ffmpegResolver: () -> String? = ::resolveFfmpegExecutable,
+    private val ffmpegCommandBuilder: (
+        executable: String,
+        file: File,
+        startMs: Long,
+        outputChannels: Int,
+        sampleRate: Int
+    ) -> List<String> = ::buildFfmpegDecodeCommand,
+    private val sinkFactory: DesktopPcmSinkFactory = JavaSoundPcmSinkFactory,
+    private val prewarmFfmpegProbe: Boolean = true
+) : AutoCloseable {
+
+    constructor() : this(
+        ffmpegResolver = ::resolveFfmpegExecutable,
+        ffmpegCommandBuilder = ::buildFfmpegDecodeCommand,
+        sinkFactory = JavaSoundPcmSinkFactory,
+        prewarmFfmpegProbe = true
+    )
 
     private val ffmpegLock = Any()
 
@@ -70,7 +92,7 @@ class DesktopAudioEngine : AutoCloseable {
             if (ffmpegResolved) return cachedFfmpeg
             return synchronized(ffmpegLock) {
                 if (!ffmpegResolved) {
-                    cachedFfmpeg = resolveFfmpegExecutable()
+                    cachedFfmpeg = ffmpegResolver()
                     ffmpegResolved = true
                 }
                 cachedFfmpeg
@@ -102,6 +124,9 @@ class DesktopAudioEngine : AutoCloseable {
     @Volatile
     private var vocalAttenuationStrength: Float = 0.85f
 
+    @Volatile
+    private var activeStreamInfo: ActiveStreamChannelInfo? = null
+
     val currentLinearGain: Float
         get() = linearGain
 
@@ -114,27 +139,53 @@ class DesktopAudioEngine : AutoCloseable {
     val isFadingOutToPause: Boolean
         get() = transportState.get() == TRANSPORT_FADING_OUT
 
+    val currentStreamChannelInfo: ActiveStreamChannelInfo?
+        get() = activeStreamInfo
+
+    val currentVocalBypassReason: VocalBypassReason
+        get() {
+            if (!vocalFeatureEnabled) return VocalBypassReason.FEATURE_DISABLED
+            val safeStrength = if (vocalAttenuationStrength.isFinite()) {
+                vocalAttenuationStrength.coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            if (!vocalAttenuationActive || safeStrength <= VocalAttenuationDsp.MIN_ACTIVE_STRENGTH) {
+                return VocalBypassReason.INACTIVE
+            }
+            val info = activeStreamInfo ?: return VocalBypassReason.SOURCE_CHANNEL_UNKNOWN
+            val src = info.sourceChannels ?: return VocalBypassReason.SOURCE_CHANNEL_UNKNOWN
+            if (src != 2) return VocalBypassReason.NON_STEREO_SOURCE
+            if (info.outputChannels != 2) return VocalBypassReason.NON_STEREO_OUTPUT
+            return VocalBypassReason.NONE
+        }
+
+    val isVocalAttenuationEffectivelyActive: Boolean
+        get() = currentVocalBypassReason == VocalBypassReason.NONE
+
     @Volatile
     private var activeProcess: Process? = null
 
     @Volatile
-    private var activeLine: SourceDataLine? = null
+    private var activeSink: DesktopPcmSink? = null
 
     @Volatile
     private var workerThread: Thread? = null
 
     private val shutdownHook = Thread {
         runCatching { activeProcess?.destroyForcibly() }
-        runCatching { activeLine?.close() }
+        runCatching { activeSink?.close() }
     }
 
     init {
         runCatching { Runtime.getRuntime().addShutdownHook(shutdownHook) }
-        Thread({
-            runCatching { ffmpegExecutable }
-        }, "shiori-ffmpeg-probe").apply {
-            isDaemon = true
-            start()
+        if (prewarmFfmpegProbe) {
+            Thread({
+                runCatching { ffmpegExecutable }
+            }, "shiori-ffmpeg-probe").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
@@ -218,19 +269,19 @@ class DesktopAudioEngine : AutoCloseable {
     }
 
     fun pause(fadeOut: Boolean = false) {
-        if (fadeOut && activeLine != null && transportState.compareAndSet(TRANSPORT_PLAYING, TRANSPORT_FADING_OUT)) {
+        if (fadeOut && activeSink != null && transportState.compareAndSet(TRANSPORT_PLAYING, TRANSPORT_FADING_OUT)) {
             pendingFadeCommand.set(FADE_CMD_FADE_OUT)
             return
         }
         transportState.set(TRANSPORT_PAUSED)
         pendingFadeCommand.set(FADE_CMD_IMMEDIATE_PAUSE)
-        runCatching { activeLine?.stop() }
+        runCatching { activeSink?.stop() }
     }
 
     fun resume(fadeIn: Boolean = false) {
         pendingFadeCommand.set(if (fadeIn) FADE_CMD_FADE_IN else FADE_CMD_IMMEDIATE_FULL)
         transportState.set(TRANSPORT_PLAYING)
-        runCatching { activeLine?.start() }
+        runCatching { activeSink?.start() }
     }
 
     fun stop() {
@@ -239,12 +290,14 @@ class DesktopAudioEngine : AutoCloseable {
 
     override fun close() {
         stopInternal()
+        runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHook) }
     }
 
     private fun stopInternal() {
         sessionCounter.incrementAndGet()
         transportState.set(TRANSPORT_PAUSED)
         pendingFadeCommand.set(FADE_CMD_NONE)
+        activeStreamInfo = null
         releaseCurrentResources()
         val prevThread = synchronized(lock) {
             val t = workerThread
@@ -257,11 +310,11 @@ class DesktopAudioEngine : AutoCloseable {
     private fun releaseCurrentResources() {
         synchronized(lock) {
             runCatching {
-                activeLine?.stop()
-                activeLine?.flush()
-                activeLine?.close()
+                activeSink?.stop()
+                activeSink?.flush()
+                activeSink?.close()
             }
-            activeLine = null
+            activeSink = null
             runCatching { activeProcess?.destroyForcibly() }
             activeProcess = null
         }
@@ -278,43 +331,82 @@ class DesktopAudioEngine : AutoCloseable {
         onError: (String) -> Unit
     ) {
         val sampleRate = 48_000
-        val channels = 2
+        val outputChannels = 2
         val format = AudioFormat(
             AudioFormat.Encoding.PCM_SIGNED,
             sampleRate.toFloat(),
             16,
-            channels,
-            channels * 2,
+            outputChannels,
+            outputChannels * 2,
             sampleRate.toFloat(),
             false
         )
 
-        val cmd = ArrayList<String>().apply {
-            add(executable)
-            add("-nostdin")
-            add("-v")
-            add("error")
-            if (startMs > 0L) {
-                add("-ss")
-                add(String.format(Locale.US, "%.3f", startMs / 1000.0))
-            }
-            add("-i")
-            add(file.absolutePath)
-            add("-vn")
-            add("-f")
-            add("s16le")
-            add("-ac")
-            add(channels.toString())
-            add("-ar")
-            add(sampleRate.toString())
-            add("pipe:1")
-        }
-
+        val cmd = ffmpegCommandBuilder(executable, file, startMs, outputChannels, sampleRate)
         val process = ProcessBuilder(cmd)
             .redirectErrorStream(false)
             .start()
 
-        val line = openLine(format) ?: run {
+        synchronized(lock) {
+            if (sessionCounter.get() != sessionId) {
+                process.destroyForcibly()
+                return
+            }
+            activeProcess = process
+        }
+
+        val parserLock = Any()
+        val stderrParser = FfmpegStderrChannelParser()
+        val probeSnapshot = AtomicReference<FfmpegSourceProbeResult?>(null)
+        val headerReadyLatch = CountDownLatch(1)
+
+        val stderrThread = Thread({
+            try {
+                process.errorStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val becameReady = synchronized(parserLock) {
+                            stderrParser.onLine(line)
+                        }
+                        if (becameReady) {
+                            val snapshot = synchronized(parserLock) { stderrParser.snapshot() }
+                            probeSnapshot.compareAndSet(null, snapshot)
+                            headerReadyLatch.countDown()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Stream closed on process exit or forced termination.
+            } finally {
+                val snapshot = synchronized(parserLock) { stderrParser.snapshot() }
+                probeSnapshot.compareAndSet(null, snapshot)
+                headerReadyLatch.countDown()
+            }
+        }, "shiori-ffmpeg-stderr-$sessionId").apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            headerReadyLatch.await(FFMPEG_HEADER_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            if (sessionCounter.get() != sessionId) return
+        }
+        if (sessionCounter.get() != sessionId) return
+
+        if (!process.isAlive) {
+            val earlyExitCode = runCatching { process.exitValue() }.getOrDefault(-1)
+            if (earlyExitCode != 0) {
+                runCatching { stderrThread.join(1000L) }
+                if (sessionCounter.get() != sessionId) return
+                val errorText = synchronized(parserLock) { stderrParser.formatErrorSummary(earlyExitCode) }
+                onError(errorText)
+                return
+            }
+        }
+
+        val probe = probeSnapshot.get() ?: synchronized(parserLock) { stderrParser.snapshot() }
+        val sink = sinkFactory.open(format) ?: run {
             process.destroyForcibly()
             onError("No available desktop audio output device")
             return
@@ -322,20 +414,28 @@ class DesktopAudioEngine : AutoCloseable {
 
         synchronized(lock) {
             if (sessionCounter.get() != sessionId) {
-                line.close()
+                runCatching { sink.close() }
                 process.destroyForcibly()
                 return
             }
-            activeProcess = process
-            activeLine = line
+            activeSink = sink
         }
+
+        activeStreamInfo = ActiveStreamChannelInfo(
+            sourceChannels = probe.sourceChannels,
+            outputChannels = outputChannels,
+            sampleRateHz = sampleRate,
+            decoderBackend = DesktopDecoderBackend.FFMPEG,
+            selectedStreamId = probe.selectedStreamId
+        )
 
         val completedNormally = pumpPcmStream(
             input = process.inputStream,
-            line = line,
+            sink = sink,
             sampleRate = sampleRate,
-            channels = channels,
-            frameBytes = channels * 2,
+            sourceChannels = probe.sourceChannels,
+            outputChannels = outputChannels,
+            frameBytes = outputChannels * 2,
             startMs = startMs,
             fadeIn = fadeIn,
             sessionId = sessionId,
@@ -343,15 +443,14 @@ class DesktopAudioEngine : AutoCloseable {
         )
 
         val exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
+        runCatching { stderrThread.join(1000L) }
         if (sessionCounter.get() != sessionId) return
         if (completedNormally && exitCode == 0) {
-            runCatching { line.drain() }
+            runCatching { sink.drain() }
             onCompleted()
         } else if (exitCode != 0) {
-            val stderr = runCatching {
-                process.errorStream.bufferedReader(Charsets.UTF_8).readText().trim()
-            }.getOrNull().orEmpty()
-            onError(stderr.ifBlank { "FFmpeg exited with status $exitCode" })
+            val errorText = synchronized(parserLock) { stderrParser.formatErrorSummary(exitCode) }
+            onError(errorText)
         }
     }
 
@@ -366,13 +465,14 @@ class DesktopAudioEngine : AutoCloseable {
     ) {
         AudioSystem.getAudioInputStream(file).use { rawStream ->
             val baseFormat = rawStream.format
-            val channels = baseFormat.channels.coerceAtLeast(1)
+            val sourceChannels = baseFormat.channels.takeIf { it > 0 }
+            val outputChannels = sourceChannels ?: 1
             val targetFormat = AudioFormat(
                 AudioFormat.Encoding.PCM_SIGNED,
                 baseFormat.sampleRate,
                 16,
-                channels,
-                channels * 2,
+                outputChannels,
+                outputChannels * 2,
                 baseFormat.sampleRate,
                 false
             )
@@ -384,23 +484,32 @@ class DesktopAudioEngine : AutoCloseable {
                     skipFully(pcmStream, bytesToSkip)
                 }
 
-                val line = openLine(targetFormat) ?: run {
+                val sink = sinkFactory.open(targetFormat) ?: run {
                     onError("No available desktop audio output device")
                     return
                 }
                 synchronized(lock) {
                     if (sessionCounter.get() != sessionId) {
-                        line.close()
+                        runCatching { sink.close() }
                         return
                     }
-                    activeLine = line
+                    activeSink = sink
                 }
+
+                activeStreamInfo = ActiveStreamChannelInfo(
+                    sourceChannels = sourceChannels,
+                    outputChannels = outputChannels,
+                    sampleRateHz = sampleRate,
+                    decoderBackend = DesktopDecoderBackend.JAVA_SOUND,
+                    selectedStreamId = null
+                )
 
                 val completedNormally = pumpPcmStream(
                     input = pcmStream,
-                    line = line,
+                    sink = sink,
                     sampleRate = sampleRate,
-                    channels = channels,
+                    sourceChannels = sourceChannels,
+                    outputChannels = outputChannels,
                     frameBytes = frameBytes,
                     startMs = startMs,
                     fadeIn = fadeIn,
@@ -408,7 +517,7 @@ class DesktopAudioEngine : AutoCloseable {
                     onPositionMs = onPositionMs
                 )
                 if (completedNormally && sessionCounter.get() == sessionId) {
-                    runCatching { line.drain() }
+                    runCatching { sink.drain() }
                     onCompleted()
                 }
             }
@@ -417,9 +526,10 @@ class DesktopAudioEngine : AutoCloseable {
 
     private fun pumpPcmStream(
         input: InputStream,
-        line: SourceDataLine,
+        sink: DesktopPcmSink,
         sampleRate: Int,
-        channels: Int,
+        sourceChannels: Int?,
+        outputChannels: Int,
         frameBytes: Int,
         startMs: Long,
         fadeIn: Boolean,
@@ -427,17 +537,24 @@ class DesktopAudioEngine : AutoCloseable {
         onPositionMs: (Long) -> Unit
     ): Boolean {
         // Pre-allocate all buffers and DSP processors once before the hot loop (zero per-buffer allocation).
-        val buffer = ByteArray(PCM_CHUNK_BYTES)
-        val vocalDsp = VocalAttenuationDsp().apply {
-            configure(sampleRate, channels)
-            flush(
-                snapTargetStrength = effectiveTargetStrength(
-                    featureEnabled = vocalFeatureEnabled,
-                    active = vocalAttenuationActive,
-                    strength = vocalAttenuationStrength,
-                    channels = channels
+        val buffer = ByteArray(maxOf(PCM_CHUNK_BYTES, frameBytes * 64))
+        // Vocal attenuation requires both an unambiguously stereo source stream AND a stereo PCM stream.
+        // Mono, surround (e.g. 5.1), or unknown source channel counts strictly bypass vocal processing.
+        val vocalProcessingAllowed = sourceChannels == 2 && outputChannels == 2
+        val vocalDsp = if (vocalProcessingAllowed) {
+            VocalAttenuationDsp().apply {
+                configure(sampleRate, outputChannels)
+                flush(
+                    snapTargetStrength = effectiveTargetStrength(
+                        featureEnabled = vocalFeatureEnabled,
+                        active = vocalAttenuationActive,
+                        strength = vocalAttenuationStrength,
+                        channels = outputChannels
+                    )
                 )
-            )
+            }
+        } else {
+            null
         }
         val gainRamp = GainRampProcessor().apply {
             configure(sampleRate)
@@ -455,7 +572,7 @@ class DesktopAudioEngine : AutoCloseable {
         var bytesWritten = 0L
         var lastReportMs = 0L
 
-        line.start()
+        sink.start()
         while (sessionCounter.get() == sessionId) {
             when (pendingFadeCommand.getAndSet(FADE_CMD_NONE)) {
                 FADE_CMD_FADE_IN -> fadeEnvelope.startFadeIn(AudioFadeEnvelope.DEFAULT_PLAY_FADE_IN_MS)
@@ -484,11 +601,11 @@ class DesktopAudioEngine : AutoCloseable {
             val nextLeftover = totalBytes - alignedBytes
 
             if (alignedBytes > 0) {
-                vocalDsp.processPcm16LeInPlace(
+                vocalDsp?.processPcm16LeInPlace(
                     buffer = buffer,
                     offset = 0,
                     byteLength = alignedBytes,
-                    channels = channels,
+                    channels = outputChannels,
                     featureEnabled = vocalFeatureEnabled,
                     active = vocalAttenuationActive,
                     strength = vocalAttenuationStrength,
@@ -498,17 +615,17 @@ class DesktopAudioEngine : AutoCloseable {
                     buffer = buffer,
                     offset = 0,
                     byteLength = alignedBytes,
-                    channels = channels,
+                    channels = outputChannels,
                     targetLinearGain = linearGain
                 )
                 fadeEnvelope.applyPcm16LeInPlace(
                     buffer = buffer,
                     offset = 0,
                     byteLength = alignedBytes,
-                    channels = channels
+                    channels = outputChannels
                 )
 
-                line.write(buffer, 0, alignedBytes)
+                sink.write(buffer, 0, alignedBytes)
                 bytesWritten += alignedBytes
 
                 val posMs = startMs + ((bytesWritten / frameBytes) * 1000L) / sampleRate
@@ -525,19 +642,11 @@ class DesktopAudioEngine : AutoCloseable {
 
             if (transportState.get() == TRANSPORT_FADING_OUT && fadeEnvelope.isFadeOutComplete) {
                 if (transportState.compareAndSet(TRANSPORT_FADING_OUT, TRANSPORT_PAUSED)) {
-                    runCatching { line.stop() }
+                    runCatching { sink.stop() }
                 }
             }
         }
         return false
-    }
-
-    private fun openLine(format: AudioFormat): SourceDataLine? {
-        return runCatching {
-            AudioSystem.getSourceDataLine(format).apply {
-                open(format, 8192)
-            }
-        }.getOrNull()
     }
 
     private fun skipFully(stream: InputStream, bytes: Long) {
@@ -552,6 +661,7 @@ class DesktopAudioEngine : AutoCloseable {
 
     companion object {
         private const val PCM_CHUNK_BYTES = 2048
+        private const val FFMPEG_HEADER_WAIT_TIMEOUT_MS = 2_000L
         private const val TRANSPORT_PLAYING = 0
         private const val TRANSPORT_FADING_OUT = 1
         private const val TRANSPORT_PAUSED = 2
