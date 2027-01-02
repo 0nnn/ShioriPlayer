@@ -7,6 +7,8 @@ import com.asahi.shiori.domain.model.MediaArtist
 import com.asahi.shiori.domain.model.MediaPlaylist
 import com.asahi.shiori.domain.model.MediaTrack
 import com.asahi.shiori.domain.model.TrackTagDetails
+import com.asahi.shiori.playback.AudioOutputState
+import com.asahi.shiori.playback.OutputResult
 import com.asahi.shiori.playback.SharedPlaybackState
 import com.asahi.shiori.playback.SleepTimerState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +36,14 @@ interface PlaybackPort {
     fun toggleShuffle()
     fun cycleRepeatMode()
     fun setVolume(volume: Float)
+    val audioOutput: StateFlow<AudioOutputState>
+        get() = DefaultAudioOutput
+
+    /** For DIRECT backends, null requests the system default. Report success only after confirmation. */
+    suspend fun selectOutput(id: String?): OutputResult = OutputResult.UNSUPPORTED
+
+    /** Request the OS picker without claiming a route change. */
+    fun openOutputPicker() {}
     fun enqueueNext(track: MediaTrack) {}
     fun addToQueue(track: MediaTrack) {}
     fun removeFromQueue(index: Int) {}
@@ -42,6 +52,7 @@ interface PlaybackPort {
     suspend fun loadTrackTagDetails(track: MediaTrack): TrackTagDetails? = null
 
     companion object {
+        private val DefaultAudioOutput: StateFlow<AudioOutputState> = MutableStateFlow(AudioOutputState())
         private val DefaultSleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
     }
 }

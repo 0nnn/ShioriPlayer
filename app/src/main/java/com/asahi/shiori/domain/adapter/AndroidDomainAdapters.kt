@@ -10,6 +10,9 @@ import com.asahi.shiori.domain.model.MediaTrack
 import com.asahi.shiori.domain.model.Playlist
 import com.asahi.shiori.domain.model.Track
 import com.asahi.shiori.domain.port.PlaybackPort
+import com.asahi.shiori.playback.AudioOutputRepository
+import com.asahi.shiori.playback.AudioOutputState
+import com.asahi.shiori.playback.OutputSelection
 import com.asahi.shiori.playback.PlaybackController
 import com.asahi.shiori.playback.PlaybackUiState
 import com.asahi.shiori.playback.RepeatMode
@@ -17,7 +20,11 @@ import com.asahi.shiori.playback.SharedPlaybackState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 
 fun Track.toMediaTrack(): MediaTrack = MediaTrack(
@@ -129,15 +136,23 @@ fun PlaybackUiState.toSharedPlaybackState(): SharedPlaybackState = SharedPlaybac
  */
 class AndroidPlaybackPort(
     private val controller: PlaybackController,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    private val output: AudioOutputRepository
 ) : PlaybackPort {
+    override val audioOutput: StateFlow<AudioOutputState> =
+        MutableStateFlow(AudioOutputState(selection = OutputSelection.SYSTEM_PICKER))
+
+    override fun openOutputPicker() = output.openSystemOutputSwitcher()
 
     override val state: StateFlow<SharedPlaybackState> = controller.state
         .map(PlaybackUiState::toSharedPlaybackState)
+        .combine(output.volumeFraction) { playback, volume -> playback.copy(volume = volume) }
+        .onStart { output.startObserving() }
+        .onCompletion { output.stopObserving() }
         .stateIn(
             scope = scope,
             started = SharingStarted.Eagerly,
-            initialValue = controller.state.value.toSharedPlaybackState()
+            initialValue = controller.state.value.toSharedPlaybackState().copy(volume = output.volumeFraction.value)
         )
 
     override val positionMs: StateFlow<Long> = controller.positionMs
@@ -171,6 +186,6 @@ class AndroidPlaybackPort(
     override fun cycleRepeatMode() = controller.cycleRepeatMode()
 
     override fun setVolume(volume: Float) {
-        // Android system media volume is managed via AudioManager in NowPlaying UI.
+        output.setVolumeFraction(volume)
     }
 }

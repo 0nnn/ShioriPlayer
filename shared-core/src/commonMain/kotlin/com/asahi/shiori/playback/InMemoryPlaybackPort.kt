@@ -159,6 +159,7 @@ class InMemoryPlaybackPort(
     }
 
     override fun setVolume(volume: Float) {
+        if (!volume.isFinite()) return
         _state.update { it.copy(volume = volume.coerceIn(0f, 1f)) }
     }
 

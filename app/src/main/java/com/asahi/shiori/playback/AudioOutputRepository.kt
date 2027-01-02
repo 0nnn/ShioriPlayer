@@ -37,13 +37,19 @@ class AudioOutputRepository @Inject constructor(
     val maxVolume: Int
         get() = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
 
-    private val _volumeFraction = MutableStateFlow(readCurrentVolumeFraction())
-    val volumeFraction: StateFlow<Float> = _volumeFraction.asStateFlow()
+    private val mediaVolume = SystemMediaVolume(::readCurrentVolumeFraction) { fraction ->
+        runCatching {
+            val step = (fraction * maxVolume).roundToInt()
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+        }
+    }
+    val volumeFraction: StateFlow<Float> = mediaVolume.fraction
 
     private val _activeExternalDeviceName = MutableStateFlow(detectActiveExternalDeviceName())
     val activeExternalDeviceName: StateFlow<String?> = _activeExternalDeviceName.asStateFlow()
 
-    private var observing = false
+    // The Android player and the shared port can observe the same singleton concurrently.
+    private var observers = 0
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -63,9 +69,10 @@ class AudioOutputRepository @Inject constructor(
         }
     }
 
+    @Synchronized
     fun startObserving() {
-        if (observing) return
-        observing = true
+        observers++
+        if (observers > 1) return
         syncVolumeNow()
         _activeExternalDeviceName.value = detectActiveExternalDeviceName()
         runCatching {
@@ -82,25 +89,18 @@ class AudioOutputRepository @Inject constructor(
         }
     }
 
+    @Synchronized
     fun stopObserving() {
-        if (!observing) return
-        observing = false
+        if (observers == 0) return
+        observers--
+        if (observers > 0) return
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
         runCatching { context.unregisterReceiver(volumeReceiver) }
     }
 
-    fun syncVolumeNow() {
-        _volumeFraction.value = readCurrentVolumeFraction()
-    }
+    fun syncVolumeNow() = mediaVolume.refresh()
 
-    fun setVolumeFraction(fraction: Float) {
-        val clamped = fraction.coerceIn(0f, 1f)
-        val step = (clamped * maxVolume).roundToInt().coerceIn(0, maxVolume)
-        runCatching {
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
-        }
-        _volumeFraction.value = step.toFloat() / maxVolume.toFloat()
-    }
+    fun setVolumeFraction(fraction: Float) = mediaVolume.setFromUser(fraction)
 
     fun openSystemOutputSwitcher() {
         val manufacturer = Build.MANUFACTURER.lowercase()
