@@ -18,6 +18,7 @@ import com.asahi.shiori.lyrics.ai.AiTranslationCache
 import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.ruby.RubyDictClient
 import com.asahi.shiori.lyrics.ruby.RubyDictRepository
+import com.asahi.shiori.playback.FilePlaybackSessionStore
 import com.asahi.shiori.playback.SleepTimerManager
 import dagger.Module
 import dagger.Provides
@@ -61,6 +62,14 @@ object SharedCoreServicesModule {
     fun provideSleepTimerManager(): SleepTimerManager = SleepTimerManager(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
         clockMs = { SystemClock.elapsedRealtime() }
+    )
+
+    @Provides
+    @Singleton
+    fun providePlaybackSessionStore(
+        @ApplicationContext context: Context
+    ): FilePlaybackSessionStore = FilePlaybackSessionStore(
+        File(context.filesDir, "playback_session.json")
     )
 
     @Provides

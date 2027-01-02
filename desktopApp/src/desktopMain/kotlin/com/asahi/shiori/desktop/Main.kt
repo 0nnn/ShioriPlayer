@@ -28,8 +28,10 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.Density
 import com.asahi.shiori.ui.settings.*
 import com.asahi.shiori.desktop.data.resetLyricSettings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +68,7 @@ import com.asahi.shiori.desktop.audio.DesktopPlaybackController
 import com.asahi.shiori.desktop.data.DesktopAppPaths
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
+import com.asahi.shiori.desktop.data.DesktopResourceRegistry
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
 import com.asahi.shiori.desktop.ui.DesktopFullscreenController
 import com.asahi.shiori.domain.model.AppSettings
@@ -74,14 +77,17 @@ import com.asahi.shiori.domain.model.ThemeMode
 import com.asahi.shiori.lyrics.ai.AiTranslationCache
 import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.ruby.RubyDictRepository
+import com.asahi.shiori.playback.FilePlaybackSessionStore
 import com.asahi.shiori.playback.SleepTimerManager
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
+import com.asahi.shiori.ui.components.FlamingoValueSlider
 import com.asahi.shiori.ui.components.LocalShioriFormFactor
 import com.asahi.shiori.ui.components.LocalShioriPlatformHost
 import com.asahi.shiori.ui.components.ShioriFormFactor
 import com.asahi.shiori.ui.components.ShioriIcons
 import com.asahi.shiori.ui.components.ShioriPlatformHost
+import com.asahi.shiori.ui.screens.RegisterWorkspaceModal
 import com.asahi.shiori.ui.screens.ShioriWorkspaceScreen
 import com.asahi.shiori.ui.screens.WorkspaceShortcutController
 import com.asahi.shiori.ui.strings.LocalShioriStrings
@@ -105,8 +111,10 @@ import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
 import java.io.File
 import java.net.URI
+import java.util.Locale
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
 
 fun main(args: Array<String>) {
     if ("--verify-packaged-runtime" in args) {
@@ -133,6 +141,8 @@ fun main(args: Array<String>) {
     val aiTranslationService = remember { AiTranslationService() }
     val aiTranslationCache = remember { AiTranslationCache(DesktopAppPaths.aiTranslationCacheDir) }
     val sleepTimerManager = remember { SleepTimerManager(appScope, System::currentTimeMillis) }
+    val sessionStore = remember { FilePlaybackSessionStore(DesktopAppPaths.playbackSessionFile) }
+    val resourceRegistry = remember { DesktopResourceRegistry(DesktopAppPaths.resourceMapFile) }
     val audioEngine = remember { DesktopAudioEngine() }
     val playbackController = remember {
         DesktopPlaybackController(
@@ -144,7 +154,9 @@ fun main(args: Array<String>) {
             rubyDictRepository = rubyDictRepository,
             aiTranslationService = aiTranslationService,
             aiTranslationCache = aiTranslationCache,
-            sleepTimerManager = sleepTimerManager
+            sleepTimerManager = sleepTimerManager,
+            sessionStore = sessionStore,
+            resourceRegistry = resourceRegistry
         )
     }
     val windowIcon = remember { loadDesktopWindowIcon() }
@@ -323,6 +335,7 @@ fun ShioriDesktopApp(
 
     LaunchedEffect(Unit) {
         libraryRepo.initializeLibrary()
+        playbackController.restoreSavedSession()
     }
 
     val platformHost = remember(isFullscreen, onToggleFullscreen) {
@@ -480,7 +493,12 @@ private fun DesktopSettingsPane(
                 when (target) {
                     null -> SettingsRootContent(null, { page = it }) {
                         SettingsGroupSpacer()
-                        LegacyPlaybackSettings(settings, backendLabel, onUpdateSettings)
+                        LegacyPlaybackSettings(
+                            settings = settings,
+                            backendLabel = backendLabel,
+                            onUpdateSettings = onUpdateSettings,
+                            onClearHistory = { scope.launch { library.clearHistory() } }
+                        )
                     }
                     SettingsPage.TRANSLATION -> {
                         LaunchedEffect(translations) { translations.loadLocalStats() }
@@ -583,14 +601,90 @@ private fun DesktopSettingsPane(
 private fun LegacyPlaybackSettings(
     settings: AppSettings,
     backendLabel: String,
-    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onClearHistory: () -> Unit
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    val historyStrings = strings.playbackHistory
+    val platformHost = LocalShioriPlatformHost.current
+    var showClearHistoryConfirm by rememberSaveable { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Playback
+        SettingsSectionHeader(historyStrings.sectionTitle)
+        FlamingoGroupedCard {
+            SettingsSwitchRow(
+                title = historyStrings.searchNotAsPlaylist,
+                checked = settings.searchResultNotAsPlaylist,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(searchResultNotAsPlaylist = enabled) }
+                }
+            )
+        }
+
+        // Listening History
+        SettingsGroupSpacer(6.dp)
+        SettingsSectionHeader(historyStrings.historyTitle)
+        FlamingoGroupedCard {
+            SettingsSwitchRow(
+                title = historyStrings.useHistory,
+                checked = settings.listenHistoryEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(listenHistoryEnabled = enabled) }
+                }
+            )
+            FlamingoDivider()
+            var ratioDraft by remember(settings.historyMinRatioPercent) {
+                mutableStateOf(settings.historyMinRatioPercent)
+            }
+            FlamingoValueSlider(
+                title = historyStrings.ratioThreshold,
+                valueText = "$ratioDraft%",
+                value = ratioDraft.toFloat(),
+                valueRange = 10f..100f,
+                enabled = settings.listenHistoryEnabled,
+                onValueChange = { raw ->
+                    ratioDraft = ((raw / 5f).roundToInt() * 5).coerceIn(10, 100)
+                },
+                onValueChangeFinished = {
+                    if (ratioDraft != settings.historyMinRatioPercent) {
+                        onUpdateSettings { it.copy(historyMinRatioPercent = ratioDraft) }
+                    }
+                }
+            )
+            FlamingoDivider()
+            var durationDraft by remember(settings.historyMinDurationSec) {
+                mutableStateOf(settings.historyMinDurationSec)
+            }
+            FlamingoValueSlider(
+                title = historyStrings.durationThreshold,
+                valueText = String.format(Locale.US, "%02d:%02d", durationDraft / 60, durationDraft % 60),
+                value = durationDraft.toFloat(),
+                valueRange = 10f..300f,
+                enabled = settings.listenHistoryEnabled,
+                onValueChange = { raw ->
+                    durationDraft = raw.roundToInt().coerceIn(10, 300)
+                },
+                onValueChangeFinished = {
+                    if (durationDraft != settings.historyMinDurationSec) {
+                        onUpdateSettings { it.copy(historyMinDurationSec = durationDraft) }
+                    }
+                }
+            )
+            FlamingoDivider()
+            SettingsNavigationRow(
+                title = historyStrings.clearHistory,
+                accentTitle = true,
+                onClick = { showClearHistoryConfirm = true }
+            )
+        }
+        SettingsSectionFooter(historyStrings.rulesDesc)
+
         // Audio
-        SettingsSectionLabel(strings.settingsAudio)
-        FlamingoGroupedCard(modifier = Modifier.padding(horizontal = 0.dp)) {
+        SettingsGroupSpacer(6.dp)
+        SettingsSectionHeader(strings.settingsAudio)
+        FlamingoGroupedCard {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(strings.settingsReplayGain, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onBackground)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -627,17 +721,43 @@ private fun LegacyPlaybackSettings(
             }
         }
     }
-}
 
-@Composable
-private fun SettingsSectionLabel(text: String) {
-    Text(
-        text = text,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        color = FlamingoTheme.colors.textSecondary,
-        modifier = Modifier.padding(start = 14.dp, top = 2.dp)
-    )
+    if (showClearHistoryConfirm) {
+        RegisterWorkspaceModal()
+        AlertDialog(
+            onDismissRequest = { showClearHistoryConfirm = false },
+            containerColor = colors.cardBackground,
+            title = {
+                Text(
+                    text = historyStrings.clearHistory,
+                    color = colors.onBackground,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = historyStrings.clearHistoryConfirm,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearHistoryConfirm = false
+                        onClearHistory()
+                        platformHost.onShowMessage(historyStrings.clearedNotice)
+                    }
+                ) {
+                    Text(strings.actionConfirm, color = colors.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryConfirm = false }) {
+                    Text(strings.actionCancel, color = colors.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 private fun loadDesktopWindowIcon(): Painter? = runCatching {

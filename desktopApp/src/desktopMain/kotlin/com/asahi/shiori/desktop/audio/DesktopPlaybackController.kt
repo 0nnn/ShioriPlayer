@@ -2,9 +2,11 @@ package com.asahi.shiori.desktop.audio
 
 import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
+import com.asahi.shiori.desktop.data.DesktopResourceRegistry
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.MediaTrack
+import com.asahi.shiori.domain.model.PlaybackQueueEntry
 import com.asahi.shiori.domain.model.TrackTagDetails
 import com.asahi.shiori.domain.port.PlaybackPort
 import com.asahi.shiori.lyrics.ai.AiApiConfig
@@ -14,8 +16,13 @@ import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.lyrics.parser.RedundantRubyCleaner
 import com.asahi.shiori.lyrics.ruby.RubyDictRepository
+import com.asahi.shiori.playback.FilePlaybackSessionStore
+import com.asahi.shiori.playback.LOCAL_SOURCE_NODE_ID
 import com.asahi.shiori.playback.ListeningHistoryTracker
+import com.asahi.shiori.playback.PlaybackSessionRestorer
 import com.asahi.shiori.playback.RepeatMode
+import com.asahi.shiori.playback.SessionRestoreResult
+import com.asahi.shiori.playback.SessionRestoreStatus
 import com.asahi.shiori.playback.SharedPlaybackState
 import com.asahi.shiori.playback.SleepTimerManager
 import com.asahi.shiori.playback.SleepTimerState
@@ -31,11 +38,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 /**
  * Full Desktop [PlaybackPort] bridging [DesktopAudioEngine], [DesktopAudioScanner] lyrics,
  * shared [RubyDictRepository], [AiTranslationService]/[AiTranslationCache], [SleepTimerManager],
- * [ListeningHistoryTracker], ReplayGain, and persisted volume settings.
+ * [ListeningHistoryTracker], [FilePlaybackSessionStore], ReplayGain, and persisted volume settings.
  */
 class DesktopPlaybackController(
     private val engine: DesktopAudioEngine,
@@ -46,11 +54,27 @@ class DesktopPlaybackController(
     private val rubyDictRepository: RubyDictRepository? = null,
     private val aiTranslationService: AiTranslationService? = null,
     private val aiTranslationCache: AiTranslationCache? = null,
-    private val sleepTimerManager: SleepTimerManager? = null
+    private val sleepTimerManager: SleepTimerManager? = null,
+    private val sessionStore: FilePlaybackSessionStore? = null,
+    private val resourceRegistry: DesktopResourceRegistry? = null,
+    private val elapsedClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) : PlaybackPort, AutoCloseable {
 
     private val historyTracker = ListeningHistoryTracker()
     private val fallbackSleepTimerState = MutableStateFlow(SleepTimerState())
+
+    private val sessionLock = Any()
+    private val snapshotWriteLock = Any()
+    private val snapshotSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private var snapshotSaveJob: Job? = null
+    private var queueEntries: List<PlaybackQueueEntry> = emptyList()
+    private var currentEntryId: String? = null
+    private var sessionGeneration: Long = 0L
+    private var hasActiveEngineStream: Boolean = false
+    @Volatile
+    private var hasUserStartedPlayback: Boolean = false
+    @Volatile
+    private var lastProgressSaveElapsedMs: Long = 0L
 
     private var lyricsLoadJob: Job? = null
     private var rubyOverlayJob: Job? = null
@@ -71,6 +95,9 @@ class DesktopPlaybackController(
 
     private val _positionMs = MutableStateFlow(0L)
     override val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _sessionRestoreResult = MutableStateFlow<SessionRestoreResult?>(null)
+    val sessionRestoreResult: StateFlow<SessionRestoreResult?> = _sessionRestoreResult.asStateFlow()
 
     override val sleepTimerState: StateFlow<SleepTimerState>
         get() = sleepTimerManager?.state ?: fallbackSleepTimerState
@@ -97,14 +124,121 @@ class DesktopPlaybackController(
         }
     }
 
+    /**
+     * Restores the previously saved playback session paused at its saved entry and timestamp
+     * without auto-playing audio or recording listening history. Never overwrites active playback
+     * if the user already started playing a track before disk restoration completes.
+     */
+    suspend fun restoreSavedSession(): SessionRestoreResult {
+        if (hasUserStartedPlayback || _state.value.currentTrack != null) {
+            return SessionRestoreResult(
+                status = SessionRestoreStatus.EMPTY,
+                diagnostic = "Skipped session restore because playback is already active."
+            )
+        }
+        val loadOutcome = withContext(Dispatchers.IO) {
+            sessionStore?.load()
+        }
+        if (hasUserStartedPlayback || _state.value.currentTrack != null) {
+            return SessionRestoreResult(
+                status = SessionRestoreStatus.EMPTY,
+                diagnostic = "Skipped session restore because user started playback during disk load."
+            )
+        }
+
+        if (loadOutcome?.unsupportedFutureVersion == true) {
+            val unsupported = SessionRestoreResult(
+                status = SessionRestoreStatus.UNSUPPORTED_VERSION,
+                diagnostic = "Saved playback session uses an unsupported newer schemaVersion."
+            )
+            _sessionRestoreResult.value = unsupported
+            return unsupported
+        }
+
+        val snapshot = loadOutcome?.snapshot
+            ?: settingsStore.config.value.lastSession.takeIf {
+                it.entries.isNotEmpty() || !it.lastTrackUri.isNullOrBlank()
+            }
+        val currentTracks = libraryRepository.tracks.value
+        val tracksByUri = currentTracks.associateBy { it.uri }
+        val resourcesById = withContext(Dispatchers.IO) {
+            resourceRegistry?.snapshotRecordsById().orEmpty()
+        }
+        val legacyQueue = if (snapshot != null && snapshot.entries.isEmpty() && !snapshot.lastTrackUri.isNullOrBlank()) {
+            tracksByUri[snapshot.lastTrackUri]?.let { listOf(it) } ?: emptyList()
+        } else {
+            emptyList()
+        }
+
+        val result = PlaybackSessionRestorer.restore(
+            snapshot = snapshot,
+            legacyQueue = legacyQueue,
+            resolveEntry = { entry ->
+                PlaybackSessionRestorer.defaultResolveLocalEntry(
+                    entry = entry,
+                    tracksByUri = tracksByUri,
+                    resourcesById = resourcesById,
+                    availableTracks = currentTracks
+                )
+            }
+        )
+
+        if (hasUserStartedPlayback || _state.value.currentTrack != null) {
+            return SessionRestoreResult(
+                status = SessionRestoreStatus.EMPTY,
+                diagnostic = "Skipped session restore because user started playback before apply."
+            )
+        }
+
+        _sessionRestoreResult.value = result
+        if (result.isPlayableRestore && result.currentIndex in result.queue.indices) {
+            val activeTrack = result.queue[result.currentIndex]
+            val restoredGeneration = ((snapshot?.sessionGeneration ?: 0L) + 1L).coerceAtLeast(1L)
+            synchronized(sessionLock) {
+                queueEntries = result.entries
+                currentEntryId = result.currentEntryId
+                sessionGeneration = restoredGeneration
+                hasActiveEngineStream = false
+            }
+            _positionMs.value = result.positionMs
+            historyTracker.reset(
+                trackUri = activeTrack.uri,
+                nowElapsedMs = elapsedClockMs(),
+                entryId = result.currentEntryId,
+                resourceId = result.entries.getOrNull(result.currentIndex)?.resourceId
+            )
+            historyTracker.onPaused()
+            applyEffectiveGain(activeTrack, _state.value.volume)
+            _state.update { prev ->
+                prev.copy(
+                    currentTrack = activeTrack,
+                    queue = result.queue,
+                    currentIndex = result.currentIndex,
+                    isPlaying = false,
+                    durationMs = activeTrack.durationMs.coerceAtLeast(0L),
+                    shuffleEnabled = result.shuffleEnabled,
+                    repeatMode = result.repeatMode,
+                    playOrderIndices = result.playOrderIndices,
+                    lyrics = ParsedLyrics.EMPTY,
+                    activeLyricIndex = -1,
+                    audioQuality = libraryRepository.qualityFor(activeTrack.uri)
+                )
+            }
+            loadLyricsForTrack(activeTrack)
+        }
+        return result
+    }
+
     override fun playTrack(track: MediaTrack, queue: List<MediaTrack>) {
         val safeQueue = queue.ifEmpty { listOf(track) }
         val targetIndex = safeQueue.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
         val activeTrack = safeQueue[targetIndex]
         val order = buildPlayOrder(safeQueue.size, targetIndex, _state.value.shuffleEnabled)
+        val entries = safeQueue.map(::createQueueEntry)
         startTrackAt(
             track = activeTrack,
             queue = safeQueue,
+            entries = entries,
             index = targetIndex,
             order = order,
             startMs = 0L
@@ -115,10 +249,12 @@ class DesktopPlaybackController(
         if (queue.isEmpty()) return
         val order = queue.indices.shuffled()
         val firstIndex = order.first()
+        val entries = queue.map(::createQueueEntry)
         _state.update { it.copy(shuffleEnabled = true) }
         startTrackAt(
             track = queue[firstIndex],
             queue = queue,
+            entries = entries,
             index = firstIndex,
             order = order,
             startMs = 0L
@@ -128,9 +264,13 @@ class DesktopPlaybackController(
     override fun skipToQueueIndex(index: Int) {
         val current = _state.value
         if (index !in current.queue.indices) return
+        val entries = synchronized(sessionLock) {
+            if (queueEntries.size == current.queue.size) queueEntries else current.queue.map(::createQueueEntry)
+        }
         startTrackAt(
             track = current.queue[index],
             queue = current.queue,
+            entries = entries,
             index = index,
             order = current.playOrderIndices.ifEmpty { current.queue.indices.toList() },
             startMs = 0L
@@ -147,24 +287,40 @@ class DesktopPlaybackController(
         val current = _state.value
         val track = current.currentTrack ?: return
         if (current.isPlaying) return
+        hasUserStartedPlayback = true
         _lastError.value = null
-        historyTracker.startLoop(System.currentTimeMillis())
-        engine.resume()
+        val startPos = if (_positionMs.value >= current.durationMs && current.durationMs > 0L) {
+            0L
+        } else {
+            _positionMs.value.coerceAtLeast(0L)
+        }
+        val (needsLaunch, activeGen, activeEntryId, activeResourceId) = synchronized(sessionLock) {
+            val restartAtZero = _positionMs.value >= current.durationMs && current.durationMs > 0L
+            val launchNeeded = !hasActiveEngineStream || restartAtZero
+            if (launchNeeded) {
+                sessionGeneration += 1L
+                hasActiveEngineStream = true
+            }
+            val entry = queueEntries.getOrNull(current.currentIndex)
+            PlayLaunchInfo(launchNeeded, sessionGeneration, entry?.entryId ?: currentEntryId, entry?.resourceId)
+        }
+        historyTracker.startLoop(elapsedClockMs())
         _state.update { it.copy(isPlaying = true) }
-        if (_positionMs.value >= current.durationMs && current.durationMs > 0L) {
-            startTrackAt(
-                track = track,
-                queue = current.queue,
-                index = current.currentIndex,
-                order = current.playOrderIndices,
-                startMs = 0L
-            )
+        if (needsLaunch) {
+            _positionMs.value = startPos
+            updateLyricIndex(startPos)
+            launchAudioStream(track, startPos, activeGen, activeEntryId, activeResourceId)
+            commitSessionSnapshot(async = true)
+        } else {
+            engine.resume()
         }
     }
 
     override fun pause() {
         engine.pause()
+        historyTracker.onPaused()
         _state.update { it.copy(isPlaying = false) }
+        commitSessionSnapshot(async = true)
     }
 
     override fun seekTo(positionMs: Long) {
@@ -172,14 +328,22 @@ class DesktopPlaybackController(
         val track = current.currentTrack ?: return
         val maxDur = current.durationMs.coerceAtLeast(0L)
         val targetMs = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
+        val (activeGen, activeEntryId, activeResourceId) = synchronized(sessionLock) {
+            val entry = queueEntries.getOrNull(current.currentIndex)
+            if (current.isPlaying) {
+                hasActiveEngineStream = true
+            } else {
+                engine.stop()
+                hasActiveEngineStream = false
+            }
+            Triple(sessionGeneration, entry?.entryId ?: currentEntryId, entry?.resourceId)
+        }
         _positionMs.value = targetMs
         updateLyricIndex(targetMs)
         if (current.isPlaying) {
-            launchAudioStream(track, targetMs)
-        } else {
-            launchAudioStream(track, targetMs)
-            engine.pause()
+            launchAudioStream(track, targetMs, activeGen, activeEntryId, activeResourceId)
         }
+        commitSessionSnapshot(async = true)
     }
 
     override fun seekToNext() {
@@ -216,6 +380,9 @@ class DesktopPlaybackController(
     }
 
     override fun toggleShuffle() {
+        synchronized(sessionLock) {
+            sessionGeneration += 1L
+        }
         _state.update { prev ->
             val nextShuffle = !prev.shuffleEnabled
             prev.copy(
@@ -223,10 +390,15 @@ class DesktopPlaybackController(
                 playOrderIndices = buildPlayOrder(prev.queue.size, prev.currentIndex, nextShuffle)
             )
         }
+        commitSessionSnapshot(async = true)
     }
 
     override fun cycleRepeatMode() {
+        synchronized(sessionLock) {
+            sessionGeneration += 1L
+        }
         _state.update { prev -> prev.copy(repeatMode = prev.repeatMode.next()) }
+        commitSessionSnapshot(async = true)
     }
 
     override fun setVolume(volume: Float) {
@@ -254,7 +426,20 @@ class DesktopPlaybackController(
             if (curPos >= 0) shifted.add(curPos + 1, insertIdx) else shifted.add(insertIdx)
             shifted
         }
+        val insertedEntry = createQueueEntry(track)
+        synchronized(sessionLock) {
+            val base = if (queueEntries.size == current.queue.size) {
+                queueEntries.toMutableList()
+            } else {
+                current.queue.map(::createQueueEntry).toMutableList()
+            }
+            base.add(insertIdx, insertedEntry)
+            queueEntries = base
+            currentEntryId = base.getOrNull(current.currentIndex)?.entryId
+            sessionGeneration += 1L
+        }
         _state.update { it.copy(queue = nextQueue, playOrderIndices = nextOrder) }
+        commitSessionSnapshot(async = true)
     }
 
     override fun addToQueue(track: MediaTrack) {
@@ -266,7 +451,19 @@ class DesktopPlaybackController(
         val insertIdx = current.queue.size
         val nextQueue = current.queue + track
         val nextOrder = (current.playOrderIndices.ifEmpty { current.queue.indices.toList() }) + insertIdx
+        val appendedEntry = createQueueEntry(track)
+        synchronized(sessionLock) {
+            val base = if (queueEntries.size == current.queue.size) {
+                queueEntries
+            } else {
+                current.queue.map(::createQueueEntry)
+            }
+            queueEntries = base + appendedEntry
+            currentEntryId = queueEntries.getOrNull(current.currentIndex)?.entryId
+            sessionGeneration += 1L
+        }
         _state.update { it.copy(queue = nextQueue, playOrderIndices = nextOrder) }
+        commitSessionSnapshot(async = true)
     }
 
     override fun removeFromQueue(index: Int) {
@@ -274,6 +471,13 @@ class DesktopPlaybackController(
         if (index !in current.queue.indices) return
         if (current.queue.size == 1) {
             engine.stop()
+            historyTracker.onPaused()
+            synchronized(sessionLock) {
+                queueEntries = emptyList()
+                currentEntryId = null
+                sessionGeneration += 1L
+                hasActiveEngineStream = false
+            }
             _positionMs.value = 0L
             _state.update {
                 it.copy(
@@ -287,9 +491,19 @@ class DesktopPlaybackController(
                     activeLyricIndex = -1
                 )
             }
+            commitSessionSnapshot(async = true)
             return
         }
         val nextQueue = current.queue.toMutableList().apply { removeAt(index) }
+        val nextEntries = synchronized(sessionLock) {
+            val base = if (queueEntries.size == current.queue.size) {
+                queueEntries.toMutableList()
+            } else {
+                current.queue.map(::createQueueEntry).toMutableList()
+            }
+            base.removeAt(index)
+            base
+        }
         val adjustedCurrent = when {
             index < current.currentIndex -> current.currentIndex - 1
             index == current.currentIndex -> current.currentIndex.coerceAtMost(nextQueue.lastIndex)
@@ -303,14 +517,21 @@ class DesktopPlaybackController(
             startTrackAt(
                 track = nextQueue[adjustedCurrent],
                 queue = nextQueue,
+                entries = nextEntries,
                 index = adjustedCurrent,
                 order = nextOrder,
                 startMs = 0L
             )
         } else {
+            synchronized(sessionLock) {
+                queueEntries = nextEntries
+                currentEntryId = nextEntries.getOrNull(adjustedCurrent)?.entryId
+                sessionGeneration += 1L
+            }
             _state.update {
                 it.copy(queue = nextQueue, currentIndex = adjustedCurrent, playOrderIndices = nextOrder)
             }
+            commitSessionSnapshot(async = true)
         }
     }
 
@@ -336,6 +557,9 @@ class DesktopPlaybackController(
     }
 
     override fun close() {
+        if (hasUserStartedPlayback || _state.value.currentTrack != null) {
+            commitSessionSnapshot(async = false)
+        }
         lyricsLoadJob?.cancel()
         rubyOverlayJob?.cancel()
         autoTranslateJob?.cancel()
@@ -343,16 +567,95 @@ class DesktopPlaybackController(
         engine.close()
     }
 
+    private data class PlayLaunchInfo(
+        val needsLaunch: Boolean,
+        val generation: Long,
+        val entryId: String?,
+        val resourceId: String?
+    )
+
+    private fun createQueueEntry(track: MediaTrack): PlaybackQueueEntry = PlaybackQueueEntry(
+        entryId = "e-${UUID.randomUUID()}",
+        trackUri = track.uri,
+        resourceId = resourceRegistry?.getOrAssignResourceId(track),
+        sourceNodeId = LOCAL_SOURCE_NODE_ID,
+        title = track.title,
+        artist = track.artist,
+        album = track.album,
+        durationMs = track.durationMs
+    )
+
+    private fun commitSessionSnapshot(async: Boolean) {
+        val store = sessionStore ?: return
+        if (store.isReadOnlyProtected) return
+        val currentState = _state.value
+        val seq = snapshotSeq.incrementAndGet()
+        val snapshot = synchronized(sessionLock) {
+            val entries = if (queueEntries.size == currentState.queue.size) {
+                queueEntries
+            } else {
+                currentState.queue.map(::createQueueEntry).also { queueEntries = it }
+            }
+            val entryId = currentEntryId?.takeIf { id -> entries.any { it.entryId == id } }
+                ?: entries.getOrNull(currentState.currentIndex)?.entryId
+            currentEntryId = entryId
+            PlaybackSessionRestorer.createSnapshot(
+                sessionGeneration = sessionGeneration,
+                entries = entries,
+                currentEntryId = entryId,
+                positionMs = _positionMs.value,
+                playOrderIndices = currentState.playOrderIndices,
+                shuffleEnabled = currentState.shuffleEnabled,
+                repeatMode = currentState.repeatMode,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+        snapshotSaveJob?.cancel()
+        if (async) {
+            snapshotSaveJob = scope.launch(Dispatchers.IO) {
+                synchronized(snapshotWriteLock) {
+                    if (snapshotSeq.get() == seq) {
+                        store.saveSnapshot(snapshot)
+                    }
+                }
+            }
+        } else {
+            synchronized(snapshotWriteLock) {
+                if (snapshotSeq.get() == seq) {
+                    runCatching { store.saveSnapshot(snapshot) }
+                }
+            }
+        }
+    }
+
     private fun startTrackAt(
         track: MediaTrack,
         queue: List<MediaTrack>,
+        entries: List<PlaybackQueueEntry>,
         index: Int,
         order: List<Int>,
         startMs: Long
     ) {
+        hasUserStartedPlayback = true
         _lastError.value = null
         _positionMs.value = startMs
-        historyTracker.reset(track.uri, System.currentTimeMillis())
+
+        val activeEntry = entries.getOrNull(index) ?: createQueueEntry(track)
+        val activeGeneration = synchronized(sessionLock) {
+            queueEntries = entries
+            currentEntryId = activeEntry.entryId
+            sessionGeneration += 1L
+            hasActiveEngineStream = true
+            sessionGeneration
+        }
+
+        historyTracker.reset(
+            trackUri = track.uri,
+            nowElapsedMs = elapsedClockMs(),
+            entryId = activeEntry.entryId,
+            resourceId = activeEntry.resourceId
+        )
+        lastProgressSaveElapsedMs = elapsedClockMs()
         applyEffectiveGain(track, _state.value.volume)
 
         lyricsLoadJob?.cancel()
@@ -373,9 +676,15 @@ class DesktopPlaybackController(
             )
         }
 
-        launchAudioStream(track, startMs)
+        launchAudioStream(track, startMs, activeGeneration, activeEntry.entryId, activeEntry.resourceId)
+        commitSessionSnapshot(async = true)
+        loadLyricsForTrack(track)
+    }
 
-        // Load sidecar/embedded lyrics, then apply shared RubyDict overlay & AI translation cache/API
+    private fun loadLyricsForTrack(track: MediaTrack) {
+        lyricsLoadJob?.cancel()
+        rubyOverlayJob?.cancel()
+        autoTranslateJob?.cancel()
         lyricsLoadJob = scope.launch(Dispatchers.IO) {
             val settings = settingsStore.settings.value
             val loaded = scanner.loadLyrics(track, settings)
@@ -528,7 +837,13 @@ class DesktopPlaybackController(
         _state.update { it.copy(lyrics = lyrics, activeLyricIndex = activeIdx) }
     }
 
-    private fun launchAudioStream(track: MediaTrack, startMs: Long) {
+    private fun launchAudioStream(
+        track: MediaTrack,
+        startMs: Long,
+        activeGeneration: Long,
+        activeEntryId: String?,
+        activeResourceId: String?
+    ) {
         val path = track.contentPath
         if (path.isNullOrBlank()) {
             _lastError.value = "Track has no local file path"
@@ -540,19 +855,41 @@ class DesktopPlaybackController(
             file = file,
             startMs = startMs,
             onPositionMs = { pos ->
+                if (!_state.value.isPlaying) return@playFile
+                val generationMatches = synchronized(sessionLock) { sessionGeneration == activeGeneration }
+                if (!generationMatches) return@playFile
                 _positionMs.value = pos
                 updateLyricIndex(pos)
+                val nowElapsed = elapsedClockMs()
                 val settings = settingsStore.settings.value
                 if (settings.listenHistoryEnabled) {
-                    val recorded = historyTracker.onTick(
+                    val event = historyTracker.onTickEvent(
                         trackUri = track.uri,
-                        nowElapsedMs = System.currentTimeMillis(),
+                        nowElapsedMs = nowElapsed,
+                        playedAtWallMs = System.currentTimeMillis(),
                         durationMs = track.durationMs,
                         minDurationSec = settings.historyMinDurationSec,
-                        minRatioPercent = settings.historyMinRatioPercent
+                        minRatioPercent = settings.historyMinRatioPercent,
+                        entryId = activeEntryId,
+                        resourceId = activeResourceId
                     )
-                    if (recorded) {
-                        scope.launch { libraryRepository.recordRecentPlay(track.uri) }
+                    if (event != null) {
+                        scope.launch { libraryRepository.recordRecentPlay(track.uri, event) }
+                    }
+                }
+                val store = sessionStore
+                if (store != null && activeEntryId != null &&
+                    nowElapsed - lastProgressSaveElapsedMs >= PROGRESS_SAVE_INTERVAL_MS
+                ) {
+                    lastProgressSaveElapsedMs = nowElapsed
+                    scope.launch(Dispatchers.IO) {
+                        synchronized(snapshotWriteLock) {
+                            store.saveProgressIfGeneration(
+                                generation = activeGeneration,
+                                currentEntryId = activeEntryId,
+                                positionMs = pos
+                            )
+                        }
                     }
                 }
             },
@@ -563,6 +900,9 @@ class DesktopPlaybackController(
             },
             onError = { message ->
                 _lastError.value = message
+                synchronized(sessionLock) {
+                    hasActiveEngineStream = false
+                }
                 _state.update { it.copy(isPlaying = false) }
             }
         )
@@ -574,10 +914,14 @@ class DesktopPlaybackController(
         }
         val current = _state.value
         val track = current.currentTrack ?: return
+        val entries = synchronized(sessionLock) {
+            if (queueEntries.size == current.queue.size) queueEntries else current.queue.map(::createQueueEntry)
+        }
         when (current.repeatMode) {
             RepeatMode.ONE -> startTrackAt(
                 track = track,
                 queue = current.queue,
+                entries = entries,
                 index = current.currentIndex,
                 order = current.playOrderIndices,
                 startMs = 0L
@@ -589,8 +933,13 @@ class DesktopPlaybackController(
                 if (orderPos >= 0 && orderPos + 1 < order.size) {
                     seekToNext()
                 } else {
+                    synchronized(sessionLock) {
+                        hasActiveEngineStream = false
+                    }
+                    historyTracker.onPaused()
                     _positionMs.value = current.durationMs
                     _state.update { it.copy(isPlaying = false) }
+                    commitSessionSnapshot(async = true)
                 }
             }
         }
@@ -616,5 +965,9 @@ class DesktopPlaybackController(
         if (!shuffled) return (0 until size).toList()
         val remaining = (0 until size).filter { it != anchorIndex }.shuffled()
         return if (anchorIndex in 0 until size) listOf(anchorIndex) + remaining else remaining
+    }
+
+    companion object {
+        private const val PROGRESS_SAVE_INTERVAL_MS = 5_000L
     }
 }

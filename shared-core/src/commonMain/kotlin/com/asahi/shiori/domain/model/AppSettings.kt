@@ -211,8 +211,34 @@ data class AppSettings(
 }
 
 @Serializable
-data class PlaybackSessionSnapshot(
-    val lastTrackUri: String? = null,
-    val shuffleEnabled: Boolean = false,
-    val repeatMode: Int = 0
+data class PlaybackQueueEntry(
+    val entryId: String,
+    val trackUri: String,
+    val resourceId: String? = null,
+    val sourceNodeId: String? = null,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val durationMs: Long = 0L
 )
+
+@Serializable
+data class PlaybackSessionSnapshot(
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val sessionGeneration: Long = 0L,
+    val entries: List<PlaybackQueueEntry> = emptyList(),
+    val currentEntryId: String? = null,
+    val positionMs: Long = 0L,
+    val playOrderEntryIds: List<String> = emptyList(),
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: Int = 0,
+    val updatedAtMs: Long = 0L,
+    val lastTrackUri: String? = null
+) {
+    val currentIndex: Int
+        get() = currentEntryId?.let { id -> entries.indexOfFirst { it.entryId == id } } ?: -1
+
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 1
+    }
+}

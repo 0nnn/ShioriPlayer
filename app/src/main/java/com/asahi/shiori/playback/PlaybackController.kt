@@ -18,7 +18,10 @@ import com.asahi.shiori.data.repository.SettingsRepository
 import com.asahi.shiori.di.ApplicationScope
 import com.asahi.shiori.di.IoDispatcher
 import com.asahi.shiori.di.MainDispatcher
+import com.asahi.shiori.domain.adapter.toAndroidTrack
+import com.asahi.shiori.domain.adapter.toMediaTrack
 import com.asahi.shiori.domain.model.AudioQuality
+import com.asahi.shiori.domain.model.PlaybackQueueEntry
 import com.asahi.shiori.domain.model.Track
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.google.common.util.concurrent.ListenableFuture
@@ -37,6 +40,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -47,6 +51,7 @@ class PlaybackController @Inject constructor(
     private val musicRepository: MusicRepository,
     private val settingsRepository: SettingsRepository,
     private val historyRepository: HistoryRepository,
+    private val sessionStore: FilePlaybackSessionStore,
     private val trackLyricsCoordinator: PlaybackTrackLyricsCoordinator,
     private val vocalProcessor: VocalAttenuationAudioProcessor,
     @param:ApplicationScope private val appScope: CoroutineScope,
@@ -58,6 +63,9 @@ class PlaybackController @Inject constructor(
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _sessionRestoreResult = MutableStateFlow<SessionRestoreResult?>(null)
+    val sessionRestoreResult: StateFlow<SessionRestoreResult?> = _sessionRestoreResult.asStateFlow()
 
     val lyriconConnected: StateFlow<Boolean> get() = trackLyricsCoordinator.lyriconConnected
     val liveAudioLevel: Float get() = vocalProcessor.liveAudioLevel
@@ -71,6 +79,29 @@ class PlaybackController @Inject constructor(
 
     private val historyTracker = ListeningHistoryTracker()
 
+    private val sessionLock = Any()
+    private var queueEntries: List<PlaybackQueueEntry> = emptyList()
+    private var currentEntryId: String? = null
+    private var sessionGeneration: Long = 0L
+    @Volatile
+    private var hasUserStartedPlayback: Boolean = false
+    @Volatile
+    private var lastProgressSaveElapsedMs: Long = 0L
+    @Volatile
+    private var lastLegacySnapshotKey: Triple<String?, Boolean, Int>? = null
+    @Volatile
+    private var restoringSessionUntilMs: Long = 0L
+    @Volatile
+    private var restoredPositionGuardMs: Long = 0L
+
+    private fun isInRestoreGuard(): Boolean =
+        !hasUserStartedPlayback && SystemClock.elapsedRealtime() < restoringSessionUntilMs
+
+    private fun clearRestoreGuard() {
+        restoringSessionUntilMs = 0L
+        restoredPositionGuardMs = 0L
+    }
+
     private var pendingExoSampleRateHz: Int = 0
     private var pendingExoBitrateBps: Int = 0
     private var pendingIsDolby: Boolean = false
@@ -83,6 +114,19 @@ class PlaybackController @Inject constructor(
     private fun currentLyricOffsetMs(trackUri: String? = _state.value.currentTrack?.uri?.toString()): Int {
         return settingsRepository.settings.value.effectiveLyricOffsetMs(trackUri)
     }
+
+    private fun buildQueueEntries(queue: List<Track>): List<PlaybackQueueEntry> =
+        queue.map { track ->
+            PlaybackQueueEntry(
+                entryId = UUID.randomUUID().toString(),
+                trackUri = track.uri.toString(),
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                sourceNodeId = LOCAL_SOURCE_NODE_ID
+            )
+        }
 
     fun connect() {
         if (!started.compareAndSet(false, true)) return
@@ -120,6 +164,9 @@ class PlaybackController @Inject constructor(
             return seekGuardPosMs
         }
         val live = mediaController?.currentPosition
+        if (isInRestoreGuard() && (live == null || live <= 0L) && restoredPositionGuardMs > 0L) {
+            return restoredPositionGuardMs
+        }
         return if (live != null && live >= 0L) live else _positionMs.value
     }
 
@@ -128,6 +175,8 @@ class PlaybackController @Inject constructor(
     }
 
     fun playTrack(track: Track, queue: List<Track>) {
+        clearRestoreGuard()
+        hasUserStartedPlayback = true
         val safeQueue = if (queue.isNotEmpty()) queue else listOf(track)
         val targetIndex = safeQueue.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
         val targetTrack = safeQueue[targetIndex]
@@ -139,10 +188,37 @@ class PlaybackController @Inject constructor(
                 currentQueue.zip(safeQueue).all { (a, b) -> a.uri == b.uri }
 
             if (sameQueue && controller.mediaItemCount == safeQueue.size) {
+                val activeEntryId = synchronized(sessionLock) {
+                    if (queueEntries.size != safeQueue.size) {
+                        queueEntries = buildQueueEntries(safeQueue)
+                    }
+                    if (sessionGeneration == 0L) sessionGeneration = 1L
+                    currentEntryId = queueEntries.getOrNull(targetIndex)?.entryId
+                    lastProgressSaveElapsedMs = SystemClock.elapsedRealtime()
+                    currentEntryId
+                }
+                val sameIndex = controller.currentMediaItemIndex == targetIndex
                 controller.seekToDefaultPosition(targetIndex)
                 controller.prepare()
                 controller.play()
+                if (sameIndex) {
+                    _positionMs.value = 0L
+                    historyTracker.reset(
+                        trackUri = targetTrack.uri.toString(),
+                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                        entryId = activeEntryId
+                    )
+                    scheduleSnapshotSave()
+                }
             } else {
+                val newEntries = buildQueueEntries(safeQueue)
+                val targetEntryId = newEntries[targetIndex].entryId
+                synchronized(sessionLock) {
+                    sessionGeneration += 1L
+                    queueEntries = newEntries
+                    currentEntryId = targetEntryId
+                    lastProgressSaveElapsedMs = SystemClock.elapsedRealtime()
+                }
                 val items = safeQueue.map { it.toMediaItem() }
                 controller.setMediaItems(items, targetIndex, 0L)
                 controller.prepare()
@@ -159,18 +235,24 @@ class PlaybackController @Inject constructor(
                     )
                 }
                 _positionMs.value = 0L
-                historyTracker.reset(targetTrack.uri.toString(), SystemClock.elapsedRealtime())
+                historyTracker.reset(
+                    trackUri = targetTrack.uri.toString(),
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    entryId = targetEntryId
+                )
                 appScope.launch(ioDispatcher) {
                     musicRepository.saveQueue(safeQueue)
                 }
                 loadTrackExtras(targetTrack)
-                scheduleSnapshotSave()
+                scheduleSnapshotSave(immediate = true)
             }
         }
     }
 
     fun playQueueShuffled(queue: List<Track>) {
         if (queue.isEmpty()) return
+        clearRestoreGuard()
+        hasUserStartedPlayback = true
         appScope.launch(mainDispatcher) {
             mediaController?.shuffleModeEnabled = true
             val startTrack = queue.random()
@@ -179,10 +261,17 @@ class PlaybackController @Inject constructor(
     }
 
     fun playAtIndex(index: Int) {
+        clearRestoreGuard()
+        hasUserStartedPlayback = true
         appScope.launch(mainDispatcher) {
             val controller = mediaController ?: return@launch
             val q = _state.value.queue
             if (index !in q.indices) return@launch
+            synchronized(sessionLock) {
+                if (queueEntries.size == q.size) {
+                    currentEntryId = queueEntries[index].entryId
+                }
+            }
             controller.seekToDefaultPosition(index)
             controller.play()
         }
@@ -193,11 +282,18 @@ class PlaybackController @Inject constructor(
      * play/pause state (never auto-plays when currently paused).
      */
     fun seekToQueueIndex(index: Int) {
+        clearRestoreGuard()
+        hasUserStartedPlayback = true
         appScope.launch(mainDispatcher) {
             val controller = mediaController ?: return@launch
             val q = _state.value.queue
             if (index !in q.indices) return@launch
             val shouldPlay = controller.isPlaying || controller.playWhenReady
+            synchronized(sessionLock) {
+                if (queueEntries.size == q.size) {
+                    currentEntryId = queueEntries[index].entryId
+                }
+            }
             if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) {
                 controller.prepare()
             }
@@ -206,16 +302,19 @@ class PlaybackController @Inject constructor(
                 controller.play()
             } else {
                 controller.pause()
+                scheduleSnapshotSave()
             }
         }
     }
 
     fun togglePlayPause() {
+        clearRestoreGuard()
         appScope.launch(mainDispatcher) {
             val controller = mediaController ?: return@launch
             if (controller.isPlaying) {
                 controller.pause()
             } else {
+                hasUserStartedPlayback = true
                 if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) {
                     controller.prepare()
                 }
@@ -225,8 +324,14 @@ class PlaybackController @Inject constructor(
     }
 
     fun play() {
+        clearRestoreGuard()
+        hasUserStartedPlayback = true
         appScope.launch(mainDispatcher) {
-            mediaController?.play()
+            val controller = mediaController ?: return@launch
+            if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) {
+                controller.prepare()
+            }
+            controller.play()
         }
     }
 
@@ -237,6 +342,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
+        clearRestoreGuard()
         val safePos = positionMs.coerceAtLeast(0L)
         seekGuardPosMs = safePos
         seekGuardUntilMs = SystemClock.elapsedRealtime() + 350L
@@ -247,22 +353,26 @@ class PlaybackController @Inject constructor(
             val offsetPos = (safePos + currentLyricOffsetMs()).coerceAtLeast(0L)
             updateActiveLyricIndex(offsetPos)
             trackLyricsCoordinator.seekLyricon(offsetPos)
+            scheduleSnapshotSave()
         }
     }
 
     fun seekToNext() {
+        clearRestoreGuard()
         appScope.launch(mainDispatcher) {
             mediaController?.seekToNextMediaItem()
         }
     }
 
     fun seekToPrevious() {
+        clearRestoreGuard()
         appScope.launch(mainDispatcher) {
             mediaController?.seekToPreviousMediaItem()
         }
     }
 
     fun toggleShuffle() {
+        clearRestoreGuard()
         appScope.launch(mainDispatcher) {
             val controller = mediaController ?: return@launch
             controller.shuffleModeEnabled = !controller.shuffleModeEnabled
@@ -270,6 +380,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun cycleRepeatMode() {
+        clearRestoreGuard()
         appScope.launch(mainDispatcher) {
             val controller = mediaController ?: return@launch
             controller.repeatMode = when (controller.repeatMode) {
@@ -295,46 +406,152 @@ class PlaybackController @Inject constructor(
 
     private fun restoreSessionIfEmpty(controller: MediaController) {
         if (controller.mediaItemCount > 0) {
-            syncCurrentTrackFromController(controller)
+            hasUserStartedPlayback = true
+            if (_state.value.queue.size == controller.mediaItemCount) {
+                syncCurrentTrackFromController(controller)
+                return
+            }
+            val itemPairs = (0 until controller.mediaItemCount).map { i ->
+                val item = controller.getMediaItemAt(i)
+                item.mediaId to item.localConfiguration?.uri?.toString()
+            }
+            appScope.launch(ioDispatcher) {
+                val lookupTracks = musicRepository.getSavedQueue() + musicRepository.getAllTracksOnce()
+                val byId = LinkedHashMap<String, Track>(lookupTracks.size * 2)
+                val byUri = LinkedHashMap<String, Track>(lookupTracks.size * 2)
+                for (t in lookupTracks) {
+                    byId[t.id] = t
+                    byUri[t.uri.toString()] = t
+                }
+                val rebuiltQueue = itemPairs.mapNotNull { (mid, uri) ->
+                    byId[mid] ?: uri?.let { byUri[it] }
+                }
+                withContext(mainDispatcher) {
+                    if (rebuiltQueue.size == controller.mediaItemCount && _state.value.queue.size != controller.mediaItemCount) {
+                        synchronized(sessionLock) {
+                            if (queueEntries.size != rebuiltQueue.size) {
+                                queueEntries = buildQueueEntries(rebuiltQueue)
+                            }
+                            if (sessionGeneration == 0L) sessionGeneration = 1L
+                        }
+                        _state.update { it.copy(queue = rebuiltQueue) }
+                    }
+                    syncCurrentTrackFromController(controller)
+                }
+            }
             return
         }
-        appScope.launch(ioDispatcher) {
-            val savedQueue = musicRepository.getSavedQueue()
-            if (savedQueue.isEmpty()) return@launch
-            val snapshot = settingsRepository.getPlaybackSnapshot()
-            val startIndex = snapshot.lastTrackUri
-                ?.let { savedUri -> savedQueue.indexOfFirst { it.uri.toString() == savedUri } }
-                ?.takeIf { it >= 0 }
-                ?: 0
-            val startTrack = savedQueue[startIndex]
 
-            withContext(mainDispatcher) {
-                if (controller.mediaItemCount > 0) return@withContext
-                // Cold start always restores at 00:00 (positionMs = 0L)
-                controller.setMediaItems(savedQueue.map { it.toMediaItem() }, startIndex, 0L)
-                controller.shuffleModeEnabled = snapshot.shuffleEnabled
-                controller.repeatMode = snapshot.repeatMode
-                controller.prepare()
+        appScope.launch(ioDispatcher) {
+            val loadOutcome = sessionStore.load()
+            if (loadOutcome.unsupportedFutureVersion) {
+                _sessionRestoreResult.value = SessionRestoreResult(
+                    status = SessionRestoreStatus.UNSUPPORTED_VERSION,
+                    diagnostic = "Saved playback session uses an unsupported newer schemaVersion."
+                )
+                return@launch
+            }
+
+            val savedQueue = musicRepository.getSavedQueue()
+            val allTracks = musicRepository.getAllTracksOnce()
+            val androidTracksByUri = LinkedHashMap<String, Track>((savedQueue.size + allTracks.size) * 2)
+            for (track in savedQueue) {
+                androidTracksByUri[track.uri.toString()] = track
+            }
+            for (track in allTracks) {
+                androidTracksByUri[track.uri.toString()] = track
+            }
+
+            val snapshotToRestore = loadOutcome.snapshot
+                ?: if (savedQueue.isNotEmpty()) settingsRepository.getPlaybackSnapshot() else null
+            val mediaTracksByUri = androidTracksByUri.mapValues { (_, track) -> track.toMediaTrack() }
+            val availableMediaTracks = mediaTracksByUri.values.toList()
+            val legacyMediaQueue = savedQueue.map(Track::toMediaTrack)
+
+            val result = PlaybackSessionRestorer.restore(
+                snapshot = snapshotToRestore,
+                legacyQueue = legacyMediaQueue
+            ) { entry ->
+                PlaybackSessionRestorer.defaultResolveLocalEntry(
+                    entry = entry,
+                    tracksByUri = mediaTracksByUri,
+                    availableTracks = availableMediaTracks
+                )
+            }
+            _sessionRestoreResult.value = result
+            if (!result.isPlayableRestore || result.queue.isEmpty() || result.currentIndex !in result.queue.indices) {
+                return@launch
+            }
+
+            val restoredTracks = result.queue.map { mediaTrack ->
+                androidTracksByUri[mediaTrack.uri] ?: mediaTrack.toAndroidTrack()
+            }
+            val startTrack = restoredTracks[result.currentIndex]
+            val restoredRepeatCode = result.repeatMode.code
+
+            val applied = withContext(mainDispatcher) {
+                if (controller.mediaItemCount > 0 || hasUserStartedPlayback) {
+                    return@withContext false
+                }
+                val loadedGen = loadOutcome.snapshot?.sessionGeneration ?: 0L
+                synchronized(sessionLock) {
+                    sessionGeneration = if (loadedGen > 0L) loadedGen else maxOf(sessionGeneration, 1L)
+                    queueEntries = result.entries
+                    currentEntryId = result.currentEntryId
+                    lastProgressSaveElapsedMs = SystemClock.elapsedRealtime()
+                }
+                restoredPositionGuardMs = result.positionMs
+                restoringSessionUntilMs = SystemClock.elapsedRealtime() + 1_500L
+                val initialOrder = if (
+                    result.shuffleEnabled && result.playOrderIndices.size == restoredTracks.size
+                ) {
+                    result.playOrderIndices
+                } else {
+                    restoredTracks.indices.toList()
+                }
                 _state.update {
                     it.copy(
-                        queue = savedQueue,
+                        queue = restoredTracks,
                         currentTrack = startTrack,
-                        currentIndex = startIndex,
-                        playOrderIndices = computePlayOrderIndices(controller, savedQueue.size),
+                        currentIndex = result.currentIndex,
+                        playOrderIndices = initialOrder,
+                        isPlaying = false,
                         durationMs = startTrack.durationMs,
-                        shuffleEnabled = snapshot.shuffleEnabled,
-                        repeatMode = snapshot.repeatMode,
+                        shuffleEnabled = result.shuffleEnabled,
+                        repeatMode = restoredRepeatCode,
                         activeLyricIndex = -1
                     )
                 }
-                _positionMs.value = 0L
-                historyTracker.reset(startTrack.uri.toString(), SystemClock.elapsedRealtime())
+                _positionMs.value = result.positionMs
+                historyTracker.reset(
+                    trackUri = startTrack.uri.toString(),
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    entryId = result.currentEntryId
+                )
+                historyTracker.onPaused()
+                lastLegacySnapshotKey = Triple(
+                    startTrack.uri.toString(),
+                    result.shuffleEnabled,
+                    restoredRepeatCode
+                )
+                // Cold start always restores paused at the saved timestamp (never auto-plays).
+                controller.setMediaItems(
+                    restoredTracks.map { it.toMediaItem() },
+                    result.currentIndex,
+                    result.positionMs
+                )
+                controller.shuffleModeEnabled = result.shuffleEnabled
+                controller.repeatMode = restoredRepeatCode
+                controller.prepare()
                 controller.sendCustomCommand(
                     SessionCommand(PlaybackService.ACTION_REFRESH_CUSTOM_LAYOUT, Bundle.EMPTY),
                     Bundle.EMPTY
                 )
+                true
             }
-            loadTrackExtras(startTrack)
+            if (applied) {
+                loadTrackExtras(startTrack)
+            }
         }
     }
 
@@ -369,14 +586,25 @@ class PlaybackController @Inject constructor(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
-                val offsetPos = (controller.currentPosition.coerceAtLeast(0L) +
-                    currentLyricOffsetMs()).coerceAtLeast(0L)
+                val livePos = controller.currentPosition.coerceAtLeast(0L)
+                val effectivePos = if (!isPlaying && isInRestoreGuard() && livePos <= 0L && restoredPositionGuardMs > 0L) {
+                    restoredPositionGuardMs
+                } else {
+                    livePos
+                }
+                val offsetPos = (effectivePos + currentLyricOffsetMs()).coerceAtLeast(0L)
                 trackLyricsCoordinator.updateLyriconPlaybackState(isPlaying, offsetPos)
                 if (isPlaying) {
+                    clearRestoreGuard()
+                    hasUserStartedPlayback = true
                     startSyncLoop()
                 } else {
                     stopSyncLoop()
-                    _positionMs.value = controller.currentPosition.coerceAtLeast(0L)
+                    historyTracker.onPaused()
+                    _positionMs.value = effectivePos
+                    if (!isInRestoreGuard()) {
+                        scheduleSnapshotSave(immediate = true)
+                    }
                 }
             }
 
@@ -395,7 +623,9 @@ class PlaybackController @Inject constructor(
                         playOrderIndices = order
                     )
                 }
-                scheduleSnapshotSave()
+                if (!isInRestoreGuard()) {
+                    scheduleSnapshotSave()
+                }
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -405,7 +635,9 @@ class PlaybackController @Inject constructor(
 
             override fun onRepeatModeChanged(repeatMode: Int) {
                 _state.update { it.copy(repeatMode = repeatMode) }
-                scheduleSnapshotSave()
+                if (!isInRestoreGuard()) {
+                    scheduleSnapshotSave()
+                }
             }
 
             override fun onPositionDiscontinuity(
@@ -422,6 +654,9 @@ class PlaybackController @Inject constructor(
                     val offsetPos = (pos + currentLyricOffsetMs()).coerceAtLeast(0L)
                     updateActiveLyricIndex(offsetPos)
                     trackLyricsCoordinator.seekLyricon(offsetPos)
+                    if (!isInRestoreGuard()) {
+                        scheduleSnapshotSave()
+                    }
                 }
             }
         })
@@ -432,26 +667,55 @@ class PlaybackController @Inject constructor(
         val mediaId = currentItem.mediaId
         val itemUri = currentItem.localConfiguration?.uri?.toString()
         val queue = _state.value.queue
-        val idx = queue.indexOfFirst { it.id == mediaId || it.uri.toString() == itemUri }
-        val resolvedTrack = if (idx >= 0) {
-            queue[idx]
+        val controllerIdx = controller.currentMediaItemIndex
+        val indexedTrack = queue.getOrNull(controllerIdx)
+        val idx = if (indexedTrack != null &&
+            (indexedTrack.id == mediaId || indexedTrack.uri.toString() == itemUri)
+        ) {
+            controllerIdx
         } else {
-            queue.getOrNull(controller.currentMediaItemIndex)
-        } ?: return
+            queue.indexOfFirst { it.id == mediaId || it.uri.toString() == itemUri }
+                .takeIf { it >= 0 }
+                ?: controllerIdx
+        }
+        val resolvedTrack = queue.getOrNull(idx) ?: return
+
+        val activeEntryId = synchronized(sessionLock) {
+            if (queueEntries.size != queue.size) {
+                queueEntries = buildQueueEntries(queue)
+            }
+            if (sessionGeneration == 0L) sessionGeneration = 1L
+            currentEntryId = queueEntries.getOrNull(idx)?.entryId
+            lastProgressSaveElapsedMs = SystemClock.elapsedRealtime()
+            currentEntryId
+        }
 
         val dur = controller.duration.takeIf { it > 0L } ?: resolvedTrack.durationMs
+        val rawPos = controller.currentPosition.coerceAtLeast(0L)
+        val effectivePos = if (isInRestoreGuard() && rawPos <= 0L && restoredPositionGuardMs > 0L) {
+            restoredPositionGuardMs
+        } else {
+            rawPos
+        }
         _state.update {
             it.copy(
                 currentTrack = resolvedTrack,
-                currentIndex = if (idx >= 0) idx else controller.currentMediaItemIndex,
+                currentIndex = idx,
                 playOrderIndices = computePlayOrderIndices(controller, queue.size),
                 durationMs = dur,
                 lyrics = ParsedLyrics.EMPTY,
                 activeLyricIndex = -1
             )
         }
-        _positionMs.value = controller.currentPosition.coerceAtLeast(0L)
-        historyTracker.reset(resolvedTrack.uri.toString(), SystemClock.elapsedRealtime())
+        _positionMs.value = effectivePos
+        historyTracker.reset(
+            trackUri = resolvedTrack.uri.toString(),
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            entryId = activeEntryId
+        )
+        if (!controller.isPlaying) {
+            historyTracker.onPaused()
+        }
         pendingExoSampleRateHz = 0
         pendingExoBitrateBps = 0
         pendingIsDolby = false
@@ -464,7 +728,9 @@ class PlaybackController @Inject constructor(
             isPlaying = controller.isPlaying
         )
         loadTrackExtras(resolvedTrack)
-        scheduleSnapshotSave()
+        if (!isInRestoreGuard()) {
+            scheduleSnapshotSave()
+        }
     }
 
     private fun loadTrackExtras(track: Track, clearLyricCache: Boolean = false) {
@@ -629,16 +895,33 @@ class PlaybackController @Inject constructor(
                 if (track != null && settings.listenHistoryEnabled) {
                     val uriStr = track.uri.toString()
                     val durationMs = _state.value.durationMs.takeIf { it > 0L } ?: track.durationMs
-                    val shouldRecord = historyTracker.onTick(
+                    val activeEntryId = synchronized(sessionLock) { currentEntryId }
+                    val event = historyTracker.onTickEvent(
                         trackUri = uriStr,
                         nowElapsedMs = nowElapsed,
+                        playedAtWallMs = System.currentTimeMillis(),
                         durationMs = durationMs,
                         minDurationSec = settings.historyMinDurationSec,
-                        minRatioPercent = settings.historyMinRatioPercent
+                        minRatioPercent = settings.historyMinRatioPercent,
+                        entryId = activeEntryId
                     )
-                    if (shouldRecord) {
+                    if (event != null) {
                         appScope.launch(ioDispatcher) {
-                            historyRepository.recordPlay(uriStr)
+                            historyRepository.recordPlay(uriStr, event.eventId)
+                        }
+                    }
+                }
+
+                if (nowElapsed - lastProgressSaveElapsedMs >= PROGRESS_SAVE_INTERVAL_MS) {
+                    val (gen, entryId) = synchronized(sessionLock) { sessionGeneration to currentEntryId }
+                    if (entryId != null && gen > 0L) {
+                        lastProgressSaveElapsedMs = nowElapsed
+                        appScope.launch(ioDispatcher) {
+                            sessionStore.saveProgressIfGeneration(
+                                generation = gen,
+                                currentEntryId = entryId,
+                                positionMs = livePos
+                            )
                         }
                     }
                 }
@@ -661,17 +944,62 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    private fun scheduleSnapshotSave() {
-        snapshotSaveJob?.cancel()
-        snapshotSaveJob = appScope.launch(ioDispatcher) {
-            delay(300L)
-            val s = _state.value
-            settingsRepository.savePlaybackSnapshot(
-                lastTrackUri = s.currentTrack?.uri?.toString(),
+    private val snapshotWriteLock = Any()
+    private val snapshotSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun scheduleSnapshotSave(immediate: Boolean = false) {
+        if (sessionStore.isReadOnlyProtected) return
+        val s = _state.value
+        val posMs = currentPositionMs().coerceAtLeast(0L)
+        val seq = snapshotSeq.incrementAndGet()
+        val snapshot = synchronized(sessionLock) {
+            if (queueEntries.size != s.queue.size) {
+                queueEntries = buildQueueEntries(s.queue)
+            }
+            if (s.queue.isNotEmpty() && sessionGeneration == 0L) {
+                sessionGeneration = 1L
+            }
+            val resolvedEntryId = currentEntryId?.takeIf { id -> queueEntries.any { it.entryId == id } }
+                ?: queueEntries.getOrNull(s.currentIndex)?.entryId
+            currentEntryId = resolvedEntryId
+            lastProgressSaveElapsedMs = SystemClock.elapsedRealtime()
+            PlaybackSessionRestorer.createSnapshot(
+                sessionGeneration = sessionGeneration,
+                entries = queueEntries,
+                currentEntryId = resolvedEntryId,
+                positionMs = posMs,
+                playOrderIndices = s.playOrderIndices,
                 shuffleEnabled = s.shuffleEnabled,
-                repeatMode = s.repeatMode
+                repeatMode = RepeatMode.fromCode(s.repeatMode),
+                updatedAtMs = System.currentTimeMillis()
             )
         }
+        val legacyKey = Triple(
+            s.currentTrack?.uri?.toString(),
+            s.shuffleEnabled,
+            s.repeatMode
+        )
+
+        snapshotSaveJob?.cancel()
+        snapshotSaveJob = appScope.launch(ioDispatcher) {
+            if (!immediate) delay(300L)
+            val saved = synchronized(snapshotWriteLock) {
+                if (snapshotSeq.get() != seq) return@synchronized false
+                sessionStore.saveSnapshot(snapshot)
+            }
+            if (saved && snapshotSeq.get() == seq && legacyKey != lastLegacySnapshotKey) {
+                lastLegacySnapshotKey = legacyKey
+                settingsRepository.savePlaybackSnapshot(
+                    lastTrackUri = legacyKey.first,
+                    shuffleEnabled = legacyKey.second,
+                    repeatMode = legacyKey.third
+                )
+            }
+        }
+    }
+
+    companion object {
+        private const val PROGRESS_SAVE_INTERVAL_MS = 5_000L
     }
 
     private fun sendMetadataRefresh() {

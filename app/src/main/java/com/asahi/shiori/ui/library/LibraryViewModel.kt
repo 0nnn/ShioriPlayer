@@ -13,6 +13,7 @@ import com.asahi.shiori.domain.model.Playlist
 import com.asahi.shiori.domain.model.SongSortOrder
 import com.asahi.shiori.domain.model.Track
 import com.asahi.shiori.playback.PlaybackController
+import com.asahi.shiori.playback.resolvePlaybackQueueForSelection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -69,11 +70,13 @@ class LibraryViewModel @Inject constructor(
         allTracks: List<Track> = queue,
         fromSearch: Boolean = false
     ) {
-        val effectiveQueue = if (fromSearch && settings.value.searchResultNotAsPlaylist) {
-            allTracks
-        } else {
-            queue
-        }
+        val effectiveQueue = resolvePlaybackQueueForSelection(
+            selectedTrack = track,
+            visibleQueue = queue,
+            allTracks = allTracks,
+            fromSearch = fromSearch,
+            searchResultNotAsPlaylist = settings.value.searchResultNotAsPlaylist
+        )
         playbackController.playTrack(track, effectiveQueue)
     }
 

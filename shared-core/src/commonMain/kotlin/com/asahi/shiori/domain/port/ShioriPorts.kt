@@ -71,6 +71,7 @@ interface LibraryPort {
     suspend fun addTrackToPlaylist(playlistId: Long, trackUri: String) {}
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {}
     fun tracksForPlaylist(playlistId: Long): List<MediaTrack> = emptyList()
+    suspend fun clearHistory() {}
 }
 
 /**

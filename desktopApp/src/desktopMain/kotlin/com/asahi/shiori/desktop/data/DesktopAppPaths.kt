@@ -76,6 +76,12 @@ object DesktopAppPaths {
     val settingsFile: File
         get() = File(configDir, "settings.json")
 
+    val playbackSessionFile: File
+        get() = File(configDir, "playback_session.json")
+
+    val resourceMapFile: File
+        get() = File(configDir, "resource_map.json")
+
     val libraryIndexFile: File
         get() = File(cacheDir, "library_index.json")
 

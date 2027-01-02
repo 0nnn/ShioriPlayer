@@ -77,6 +77,10 @@ class MusicRepository @Inject constructor(
                 .toList()
         }
 
+    suspend fun getAllTracksOnce(): List<Track> = withContext(ioDispatcher) {
+        trackDao.getAllTracksOnce().map(TrackEntity::toDomain)
+    }
+
     suspend fun getSavedQueue(): List<Track> = withContext(ioDispatcher) {
         queueDao.getQueueTracks().map(TrackEntity::toDomain)
     }

@@ -1,6 +1,10 @@
 package com.asahi.shiori.playback
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,5 +63,95 @@ class ListeningHistoryTrackerTest {
         // Switching to a new track URI resets state and does not trigger on the first tick
         assertFalse(tracker.onTick("content://track/b", 1_000L, 1_000L, 76, 50))
         assertTrue(tracker.onTick("content://track/b", 1_500L, 1_000L, 76, 50))
+    }
+
+    @Test
+    fun defaultThresholdsMatchFiftyPercentOrSeventySixSeconds() {
+        // Long track (5 min): triggers at exactly 76s, not before.
+        val longTracker = ListeningHistoryTracker()
+        longTracker.reset("file:///long.flac", nowElapsedMs = 0L)
+        var now = 0L
+        repeat(151) { // 151 * 500ms = 75,500ms
+            now += 500L
+            assertFalse(longTracker.onTick("file:///long.flac", now, durationMs = 300_000L))
+        }
+        now += 500L // 76,000ms
+        assertTrue(longTracker.onTick("file:///long.flac", now, durationMs = 300_000L))
+
+        // Short track (40s): triggers at 50% (20s).
+        val shortTracker = ListeningHistoryTracker()
+        shortTracker.reset("file:///short.flac", nowElapsedMs = 0L)
+        var sNow = 0L
+        repeat(39) { // 19,500ms
+            sNow += 500L
+            assertFalse(shortTracker.onTick("file:///short.flac", sNow, durationMs = 40_000L))
+        }
+        sNow += 500L // 20,000ms = 50%
+        assertTrue(shortTracker.onTick("file:///short.flac", sNow, durationMs = 40_000L))
+    }
+
+    @Test
+    fun rapidTrackSkipsNeverRecordHistory() {
+        val tracker = ListeningHistoryTracker()
+        var now = 0L
+        for (i in 1..10) {
+            val uri = "file:///track-$i.flac"
+            tracker.reset(uri, nowElapsedMs = now, entryId = "e$i")
+            repeat(2) {
+                now += 500L
+                val event = tracker.onTickEvent(
+                    trackUri = uri,
+                    nowElapsedMs = now,
+                    playedAtWallMs = 1_700_000_000_000L + now,
+                    durationMs = 180_000L,
+                    entryId = "e$i"
+                )
+                assertNull("Rapid skip should never record history", event)
+            }
+        }
+    }
+
+    @Test
+    fun pauseGapDoesNotCountTowardListenedDuration() {
+        val tracker = ListeningHistoryTracker()
+        tracker.reset("file:///pause.flac", nowElapsedMs = 0L, entryId = "e1")
+
+        // Active listening: 1,000ms (25% of 4,000ms track -> threshold is 2,000ms)
+        assertNull(tracker.onTickEvent("file:///pause.flac", 500L, 1_000L, 4_000L, entryId = "e1"))
+        assertNull(tracker.onTickEvent("file:///pause.flac", 1_000L, 1_500L, 4_000L, entryId = "e1"))
+
+        // Pause for 60s
+        tracker.onPaused()
+
+        // First tick after resume only re-anchors clock, does not add pause gap
+        assertNull(tracker.onTickEvent("file:///pause.flac", 61_000L, 61_500L, 4_000L, entryId = "e1"))
+        // 500ms more active listening -> 1,500ms total (< 2,000ms)
+        assertNull(tracker.onTickEvent("file:///pause.flac", 61_500L, 62_000L, 4_000L, entryId = "e1"))
+        // Next 500ms -> 2,000ms total (50%) -> emits event
+        val event = tracker.onTickEvent("file:///pause.flac", 62_000L, 62_500L, 4_000L, entryId = "e1")
+        assertNotNull(event)
+        assertEquals(2_000L, event?.listenedMs)
+    }
+
+    @Test
+    fun onTickEventEmitsUniqueEventIdAndDeduplicatorDropsRepeats() {
+        val tracker = ListeningHistoryTracker()
+        val dedup = ListeningHistoryEventDeduplicator(maxRetainedIds = 4)
+
+        tracker.reset("file:///song.flac", nowElapsedMs = 0L, entryId = "e1", resourceId = "res-1")
+        val firstEvent = tracker.onTickEvent("file:///song.flac", 500L, 10_000L, 1_000L, entryId = "e1", resourceId = "res-1")
+        assertNotNull(firstEvent)
+        assertEquals("res-1", firstEvent!!.resourceId)
+        assertNull(tracker.onTickEvent("file:///song.flac", 1_000L, 10_500L, 1_000L, entryId = "e1", resourceId = "res-1"))
+
+        assertTrue(dedup.tryAccept(firstEvent.eventId))
+        assertFalse("Duplicate delivery of same eventId must be dropped", dedup.tryAccept(firstEvent.eventId))
+
+        // Replaying the same track in a new play session emits a distinct eventId
+        tracker.reset("file:///song.flac", nowElapsedMs = 2_000L, entryId = "e2", resourceId = "res-1")
+        val secondEvent = tracker.onTickEvent("file:///song.flac", 2_500L, 12_000L, 1_000L, entryId = "e2", resourceId = "res-1")
+        assertNotNull(secondEvent)
+        assertNotEquals(firstEvent.eventId, secondEvent!!.eventId)
+        assertTrue(dedup.tryAccept(secondEvent.eventId))
     }
 }

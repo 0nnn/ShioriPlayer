@@ -468,8 +468,17 @@ fun ShioriWorkspaceScreen(
                                                         enableSort = false,
                                                         favoriteUris = favoriteUris,
                                                         playlists = playlists,
-                                                        onPlayTrack = { track, queue, _, _ ->
-                                                            playbackPort.playTrack(track, queue)
+                                                        onPlayTrack = { track, queue, allTracks, fromSearch ->
+                                                            playbackPort.playTrack(
+                                                                track,
+                                                                com.asahi.shiori.playback.resolvePlaybackQueueForSelection(
+                                                                    selectedTrack = track,
+                                                                    visibleQueue = queue,
+                                                                    allTracks = allTracks,
+                                                                    fromSearch = fromSearch,
+                                                                    searchResultNotAsPlaylist = settings.searchResultNotAsPlaylist
+                                                                )
+                                                            )
                                                         },
                                                         onPlayShuffled = playbackPort::playQueueShuffled,
                                                         onRemoveFromPlaylist = { uri ->
@@ -520,12 +529,16 @@ fun ShioriWorkspaceScreen(
                                                         favoriteUris = favoriteUris,
                                                         playlists = playlists,
                                                         onPlayTrack = { track, queue, allTracks, fromSearch ->
-                                                            val effective = if (fromSearch && settings.searchResultNotAsPlaylist) {
-                                                                allTracks
-                                                            } else {
-                                                                queue
-                                                            }
-                                                            playbackPort.playTrack(track, effective)
+                                                            playbackPort.playTrack(
+                                                                track,
+                                                                com.asahi.shiori.playback.resolvePlaybackQueueForSelection(
+                                                                    selectedTrack = track,
+                                                                    visibleQueue = queue,
+                                                                    allTracks = allTracks,
+                                                                    fromSearch = fromSearch,
+                                                                    searchResultNotAsPlaylist = settings.searchResultNotAsPlaylist
+                                                                )
+                                                            )
                                                         },
                                                         onPlayShuffled = playbackPort::playQueueShuffled,
                                                         onToggleFavorite = onToggleFavorite,
@@ -586,8 +599,17 @@ fun ShioriWorkspaceScreen(
                                                         isFavoritesScreen = true,
                                                         favoriteUris = favoriteUris,
                                                         playlists = playlists,
-                                                        onPlayTrack = { track, queue, _, _ ->
-                                                            playbackPort.playTrack(track, queue)
+                                                        onPlayTrack = { track, queue, allTracks, fromSearch ->
+                                                            playbackPort.playTrack(
+                                                                track,
+                                                                com.asahi.shiori.playback.resolvePlaybackQueueForSelection(
+                                                                    selectedTrack = track,
+                                                                    visibleQueue = queue,
+                                                                    allTracks = allTracks,
+                                                                    fromSearch = fromSearch,
+                                                                    searchResultNotAsPlaylist = settings.searchResultNotAsPlaylist
+                                                                )
+                                                            )
                                                         },
                                                         onPlayShuffled = playbackPort::playQueueShuffled,
                                                         onToggleFavorite = onToggleFavorite,
@@ -605,8 +627,17 @@ fun ShioriWorkspaceScreen(
                                                         enableSort = false,
                                                         favoriteUris = favoriteUris,
                                                         playlists = playlists,
-                                                        onPlayTrack = { track, queue, _, _ ->
-                                                            playbackPort.playTrack(track, queue)
+                                                        onPlayTrack = { track, queue, allTracks, fromSearch ->
+                                                            playbackPort.playTrack(
+                                                                track,
+                                                                com.asahi.shiori.playback.resolvePlaybackQueueForSelection(
+                                                                    selectedTrack = track,
+                                                                    visibleQueue = queue,
+                                                                    allTracks = allTracks,
+                                                                    fromSearch = fromSearch,
+                                                                    searchResultNotAsPlaylist = settings.searchResultNotAsPlaylist
+                                                                )
+                                                            )
                                                         },
                                                         onPlayShuffled = playbackPort::playQueueShuffled,
                                                         onToggleFavorite = onToggleFavorite,

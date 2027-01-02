@@ -56,6 +56,7 @@ class DesktopLibraryRepository(
     override val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val scanMutex = Mutex()
+    private val historyEventDeduplicator = com.asahi.shiori.playback.ListeningHistoryEventDeduplicator()
 
     suspend fun initializeLibrary() = withContext(Dispatchers.IO) {
         scanMutex.withLock {
@@ -199,10 +200,23 @@ class DesktopLibraryRepository(
         return refreshLibrary()
     }
 
-    suspend fun recordRecentPlay(trackUri: String) {
+    suspend fun recordRecentPlay(
+        trackUri: String,
+        event: com.asahi.shiori.playback.ListeningHistoryEvent? = null
+    ) {
+        if (!settingsStore.settings.value.listenHistoryEnabled) return
+        if (event != null && !historyEventDeduplicator.tryAccept(event.eventId)) return
         settingsStore.updateConfig { cfg ->
-            val updated = (listOf(trackUri) + cfg.recentTrackUris.filterNot { it == trackUri }).take(50)
+            val updated = (listOf(trackUri) + cfg.recentTrackUris.filterNot { it == trackUri })
+                .take(MAX_HISTORY_ENTRIES)
             cfg.copy(recentTrackUris = updated)
+        }
+    }
+
+    override suspend fun clearHistory() {
+        historyEventDeduplicator.clear()
+        settingsStore.updateConfig { cfg ->
+            if (cfg.recentTrackUris.isEmpty()) cfg else cfg.copy(recentTrackUris = emptyList())
         }
     }
 
@@ -304,4 +318,8 @@ class DesktopLibraryRepository(
     }
 
     fun qualityFor(uri: String): AudioQuality = qualityByUri.value[uri] ?: AudioQuality()
+
+    companion object {
+        const val MAX_HISTORY_ENTRIES = 100
+    }
 }
