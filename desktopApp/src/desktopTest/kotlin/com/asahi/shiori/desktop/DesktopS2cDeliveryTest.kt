@@ -20,7 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -222,7 +224,7 @@ class DesktopS2cDeliveryTest {
     @Test
     fun playbackControllerPreservesLocalLyricsWhenOnlineServicesFail() = runBlocking {
         val tempDir = Files.createTempDirectory("shiori-s2c-lyrics").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val aiHitLatch = CountDownLatch(1)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/chat/completions") { exchange ->
@@ -282,7 +284,9 @@ class DesktopS2cDeliveryTest {
             )
 
             assertEquals(1, repo.refreshLibrary())
-            val track = repo.tracks.value.first()
+            val track = withTimeout(5_000L) {
+                repo.tracks.first { it.isNotEmpty() }.first()
+            }
             controller.playTrack(track, listOf(track))
 
             val deadline = System.currentTimeMillis() + 5_000L

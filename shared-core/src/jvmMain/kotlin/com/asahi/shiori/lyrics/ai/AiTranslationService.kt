@@ -134,10 +134,11 @@ class AiTranslationService(
         if (key.isEmpty()) return@withContext AiConnectionTestResult.Failure(AiErrorCode.API_KEY_MISSING)
         val endpoint = normalizeModelsUrl(config.baseUrl)
             ?: return@withContext AiConnectionTestResult.Failure(AiErrorCode.INVALID_BASE_URL)
+        val customSslFactory = this@AiTranslationService.sslSocketFactory
         val connection = try {
             (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                if (this is HttpsURLConnection && sslSocketFactory != null) {
-                    this.sslSocketFactory = sslSocketFactory
+                if (this is HttpsURLConnection && customSslFactory != null) {
+                    this.sslSocketFactory = customSslFactory
                 }
                 requestMethod = "GET"
                 instanceFollowRedirects = false
@@ -332,9 +333,10 @@ class AiTranslationService(
             })
         }.toString()
 
+        val customSslFactory = this@AiTranslationService.sslSocketFactory
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            if (this is HttpsURLConnection && sslSocketFactory != null) {
-                this.sslSocketFactory = sslSocketFactory
+            if (this is HttpsURLConnection && customSslFactory != null) {
+                this.sslSocketFactory = customSslFactory
             }
             requestMethod = "POST"
             instanceFollowRedirects = false

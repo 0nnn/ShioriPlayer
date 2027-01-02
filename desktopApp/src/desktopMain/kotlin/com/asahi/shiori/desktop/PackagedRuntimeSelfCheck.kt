@@ -144,8 +144,12 @@ internal object PackagedRuntimeSelfCheck {
             init(kmf.keyManagers, null, null)
         }
 
+        val trustStore = KeyStore.getInstance("PKCS12").apply {
+            load(null, null)
+            setCertificateEntry("shiori-selftest-ca", keyStore.getCertificate("shiori-selftest"))
+        }
         val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
-            init(keyStore)
+            init(trustStore)
         }
         val trustedClientContext = SSLContext.getInstance("TLS").apply {
             init(null, tmf.trustManagers, null)

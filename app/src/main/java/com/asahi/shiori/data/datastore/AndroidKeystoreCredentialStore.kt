@@ -106,7 +106,7 @@ class AndroidKeystoreCredentialStore @Inject constructor(
         val tmp = Files.createTempFile(parent, "shiori_credentials", ".tmp")
         try {
             val payload = json.encodeToString(entries)
-            Files.writeString(tmp, payload, Charsets.UTF_8)
+            Files.write(tmp, payload.toByteArray(Charsets.UTF_8))
             try {
                 Files.move(tmp, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
