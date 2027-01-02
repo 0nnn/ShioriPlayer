@@ -97,12 +97,13 @@ class DesktopResourceRegistry(
         newContentPath: String? = null
     ): ResourceBindingResult = synchronized(lock) {
         val result = ResourceIdentityResolver.bindConfirmedMove(resourceId, candidateUris, confirmedUris)
-        if (result.status == ResourceBindingStatus.CONFIRMED && result.resolvedUri != null) {
+        val resolvedUri = result.resolvedUri
+        if (result.status == ResourceBindingStatus.CONFIRMED && resolvedUri != null) {
             val existing = byResourceId[resourceId]
             if (existing != null) {
                 val updated = ResourceIdentityResolver.applyConfirmedMove(
                     record = existing,
-                    newUri = result.resolvedUri,
+                    newUri = resolvedUri,
                     newContentPath = newContentPath
                 )
                 if (resourceIdByUri[existing.currentUri] == resourceId) {

@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -270,7 +271,7 @@ class DesktopS3aSessionHistoryTest {
             assertEquals(SessionRestoreStatus.CURRENT_UNAVAILABLE, missingResult.status)
             assertEquals(trackA.uri, missingResult.preservedCurrentEntry?.trackUri)
             assertEquals(1_800L, missingResult.positionMs)
-            assertEquals(null, c2.state.value.currentTrack)
+            assertNull(c2.state.value.currentTrack)
             c2.close()
             c2 = null
 
@@ -341,20 +342,23 @@ class DesktopS3aSessionHistoryTest {
             // Re-enable history -> records once, drops duplicate eventId.
             store.update { it.copy(listenHistoryEnabled = true) }
             repo.recordRecentPlay(trackA.uri, ev1)
-            assertEquals(listOf(trackA.uri), repo.recentlyPlayed.value.map { it.uri })
+            val afterEv1 = withTimeout(2_000L) { repo.recentlyPlayed.first { it.size == 1 } }
+            assertEquals(listOf(trackA.uri), afterEv1.map { it.uri })
 
             val ev2 = ListeningHistoryEvent("evt-2", trackB.uri, null, 2_000L, 2_000L, 3_000L)
             repo.recordRecentPlay(trackB.uri, ev2)
-            assertEquals(listOf(trackB.uri, trackA.uri), repo.recentlyPlayed.value.map { it.uri })
+            val afterEv2 = withTimeout(2_000L) { repo.recentlyPlayed.first { it.size == 2 } }
+            assertEquals(listOf(trackB.uri, trackA.uri), afterEv2.map { it.uri })
 
             // Duplicate delivery of ev1 must NOT move trackA back ahead of trackB.
             repo.recordRecentPlay(trackA.uri, ev1)
-            assertEquals(listOf(trackB.uri, trackA.uri), repo.recentlyPlayed.value.map { it.uri })
+            assertEquals(listOf(trackB.uri, trackA.uri), store.config.value.recentTrackUris)
 
             // Clear history empties recentlyPlayed.
             repo.clearHistory()
-            assertTrue(repo.recentlyPlayed.value.isEmpty())
-            assertTrue(store.config.value.recentlyPlayedUris.isEmpty())
+            val afterClear = withTimeout(2_000L) { repo.recentlyPlayed.first { it.isEmpty() } }
+            assertTrue(afterClear.isEmpty())
+            assertTrue(store.config.value.recentTrackUris.isEmpty())
         } finally {
             scope.coroutineContext[Job]?.cancel()
             tempDir.deleteRecursively()
