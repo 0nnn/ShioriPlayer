@@ -127,6 +127,9 @@ class DesktopAudioEngine internal constructor(
     @Volatile
     private var activeStreamInfo: ActiveStreamChannelInfo? = null
 
+    @Volatile
+    private var streamActive: Boolean = false
+
     val currentLinearGain: Float
         get() = linearGain
 
@@ -138,6 +141,9 @@ class DesktopAudioEngine internal constructor(
 
     val isFadingOutToPause: Boolean
         get() = transportState.get() == TRANSPORT_FADING_OUT
+
+    val hasActiveSession: Boolean
+        get() = streamActive
 
     val currentStreamChannelInfo: ActiveStreamChannelInfo?
         get() = activeStreamInfo
@@ -250,6 +256,7 @@ class DesktopAudioEngine internal constructor(
             sessionId = sessionCounter.incrementAndGet()
             activeSessionId = sessionId
             activeResources = sessionResources
+            streamActive = true
             transportState.set(TRANSPORT_PLAYING)
             pendingFadeCommand.set(FADE_CMD_NONE)
 
@@ -381,6 +388,7 @@ class DesktopAudioEngine internal constructor(
         synchronized(lock) {
             sessionCounter.incrementAndGet()
             activeSessionId = 0L
+            streamActive = false
             transportState.set(TRANSPORT_PAUSED)
             pendingFadeCommand.set(FADE_CMD_NONE)
             activeStreamInfo = null
@@ -406,6 +414,8 @@ class DesktopAudioEngine internal constructor(
         synchronized(lock) {
             val isOwner = activeSessionId == sessionId && sessionCounter.get() == sessionId
             if (isOwner) {
+                activeSessionId = 0L
+                streamActive = false
                 sinkToClose = activeSink ?: resources.sink
                 activeSink = null
                 processToKill = activeProcess ?: resources.process

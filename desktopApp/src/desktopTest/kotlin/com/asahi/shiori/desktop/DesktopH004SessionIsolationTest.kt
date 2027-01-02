@@ -638,6 +638,500 @@ class DesktopH004SessionIsolationTest {
         }
     }
 
+    @Test
+    fun pauseBeforeQueuedCompletionThenReleaseThenResumeRelaunchesFreshAudioWithoutAutoAdvance() = runBlocking {
+        val tempDir = Files.createTempDirectory("shiori-h004a-pause-then-release").toFile()
+        val gatedDispatcher = GatedCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + gatedDispatcher)
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var controller: DesktopPlaybackController? = null
+        var engine: DesktopAudioEngine? = null
+        val releaseAll = ArrayList<CountDownLatch>()
+        try {
+            // 120 ms mono WAV with metadata durationMs = 1_000L so last reported position (< 120 ms)
+            // is strictly smaller than track.durationMs (mirroring ~40 ms engine position cadence).
+            val wavA = File(tempDir, "track_a.wav").also { writeToneWav(it, channels = 1, durationMs = 120) }
+            val wavB = File(tempDir, "track_b.wav").also { writeToneWav(it, channels = 2, durationMs = 120) }
+
+            val store = DesktopSettingsStore(
+                file = File(tempDir, "settings.json"),
+                initialDefaultFolders = listOf(tempDir.absolutePath),
+                credentialStore = InMemorySessionCredentialStore()
+            )
+            store.update {
+                it.copy(excludeUnderOneMinute = false, fadePlayEnabled = false, listenHistoryEnabled = false)
+            }
+            val scanner = DesktopAudioScanner(coverCacheDir = File(tempDir, "covers"))
+            val repo = DesktopLibraryRepository(store, scanner, repoScope)
+
+            val a1EnteredDrain = CountDownLatch(1)
+            val releaseA1Drain = CountDownLatch(1).also { releaseAll.add(it) }
+            val a1ThreadRef = AtomicReference<Thread?>(null)
+            val a2EnteredWrite = CountDownLatch(1)
+            val releaseA2Write = CountDownLatch(1).also { releaseAll.add(it) }
+
+            val sinkA1 = ControlledPcmSink(
+                onDrain = {
+                    a1ThreadRef.set(Thread.currentThread())
+                    a1EnteredDrain.countDown()
+                    awaitUninterruptibly(releaseA1Drain)
+                }
+            )
+            val sinkA2 = ControlledPcmSink(
+                onFirstWrite = {
+                    a2EnteredWrite.countDown()
+                    awaitUninterruptibly(releaseA2Write)
+                }
+            )
+
+            val openIdx = AtomicInteger(0)
+            engine = DesktopAudioEngine(
+                ffmpegResolver = { null },
+                sinkFactory = DesktopPcmSinkFactory {
+                    when (openIdx.getAndIncrement()) {
+                        0 -> sinkA1
+                        1 -> sinkA2
+                        else -> ControlledPcmSink()
+                    }
+                },
+                prewarmFfmpegProbe = false
+            )
+            controller = DesktopPlaybackController(engine, scanner, repo, store, scope)
+            gatedDispatcher.drainAll()
+
+            val trackA = MediaTrack(
+                id = wavA.toURI().toString(),
+                uri = wavA.toURI().toString(),
+                contentPath = wavA.absolutePath,
+                title = "Track A",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 1_000L
+            )
+            val trackB = MediaTrack(
+                id = wavB.toURI().toString(),
+                uri = wavB.toURI().toString(),
+                contentPath = wavB.absolutePath,
+                title = "Track B",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 1_000L
+            )
+            val queue = listOf(trackA, trackB)
+
+            controller.playTrack(trackA, queue)
+            assertTrue("A1 must reach drain", a1EnteredDrain.await(5, TimeUnit.SECONDS))
+
+            // Hold completion coroutine, let A1 finish naturally and exit its engine worker thread.
+            gatedDispatcher.hold()
+            val completionQueued = gatedDispatcher.expectNextEnqueued()
+            releaseA1Drain.countDown()
+            assertTrue("A1 completion must be queued", completionQueued.await(5, TimeUnit.SECONDS))
+            val a1Thread = a1ThreadRef.get()!!
+            a1Thread.join(5_000L)
+            assertFalse("A1 engine worker must have exited", a1Thread.isAlive)
+            assertFalse("Engine must no longer have an active session", engine.hasActiveSession)
+            assertTrue(
+                "Precondition: last reported position (${controller.positionMs.value}) must be < durationMs",
+                controller.positionMs.value < trackA.durationMs
+            )
+
+            // 1. User pauses BEFORE the queued completion runs.
+            controller.pause()
+            assertFalse(controller.state.value.isPlaying)
+
+            // 2. Now release the queued completion task: must NOT auto-advance to Track B.
+            gatedDispatcher.releaseAndDrain()
+            assertEquals("Paused completion must NOT auto-advance to Track B", trackA.uri, controller.state.value.currentTrack?.uri)
+            assertFalse("Must stay paused after suppressed completion", controller.state.value.isPlaying)
+
+            // 3. User resumes: MUST launch a fresh audio sink (sinkA2) instead of calling resume() on dead engine.
+            controller.play()
+            assertTrue("Resume must open a new sink and write PCM", a2EnteredWrite.await(5, TimeUnit.SECONDS))
+            assertEquals(trackA.uri, controller.state.value.currentTrack?.uri)
+            assertTrue(controller.state.value.isPlaying)
+            assertEquals("A fresh second sink must have been opened", 2, openIdx.get())
+            assertTrue("New sink must receive actual PCM bytes", sinkA2.writtenBytes.get() > 0)
+            assertEquals(0, sinkA2.closeCount.get())
+        } finally {
+            releaseAll.forEach { it.countDown() }
+            gatedDispatcher.releaseAndDrain()
+            controller?.close()
+            engine?.close()
+            scope.coroutineContext[Job]?.cancel()
+            repoScope.coroutineContext[Job]?.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pauseAndResumeBeforeQueuedCompletionRunsLaunchesFreshStreamAndIgnoresLateCompletion() = runBlocking {
+        val tempDir = Files.createTempDirectory("shiori-h004a-pause-resume-early").toFile()
+        val gatedDispatcher = GatedCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + gatedDispatcher)
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var controller: DesktopPlaybackController? = null
+        var engine: DesktopAudioEngine? = null
+        val releaseAll = ArrayList<CountDownLatch>()
+        try {
+            val wavA = File(tempDir, "track_a.wav").also { writeToneWav(it, channels = 1, durationMs = 120) }
+            val wavB = File(tempDir, "track_b.wav").also { writeToneWav(it, channels = 2, durationMs = 120) }
+
+            val store = DesktopSettingsStore(
+                file = File(tempDir, "settings.json"),
+                initialDefaultFolders = listOf(tempDir.absolutePath),
+                credentialStore = InMemorySessionCredentialStore()
+            )
+            store.update {
+                it.copy(excludeUnderOneMinute = false, fadePlayEnabled = false, listenHistoryEnabled = false)
+            }
+            val scanner = DesktopAudioScanner(coverCacheDir = File(tempDir, "covers"))
+            val repo = DesktopLibraryRepository(store, scanner, repoScope)
+
+            val a1EnteredDrain = CountDownLatch(1)
+            val releaseA1Drain = CountDownLatch(1).also { releaseAll.add(it) }
+            val a1ThreadRef = AtomicReference<Thread?>(null)
+            val a2EnteredWrite = CountDownLatch(1)
+            val releaseA2Write = CountDownLatch(1).also { releaseAll.add(it) }
+            val b1EnteredWrite = CountDownLatch(1)
+            val releaseB1Write = CountDownLatch(1).also { releaseAll.add(it) }
+
+            val sinkA1 = ControlledPcmSink(
+                onDrain = {
+                    a1ThreadRef.set(Thread.currentThread())
+                    a1EnteredDrain.countDown()
+                    awaitUninterruptibly(releaseA1Drain)
+                }
+            )
+            val sinkA2 = ControlledPcmSink(
+                onFirstWrite = {
+                    a2EnteredWrite.countDown()
+                    awaitUninterruptibly(releaseA2Write)
+                }
+            )
+            val sinkB1 = ControlledPcmSink(
+                onFirstWrite = {
+                    b1EnteredWrite.countDown()
+                    awaitUninterruptibly(releaseB1Write)
+                }
+            )
+
+            val openIdx = AtomicInteger(0)
+            engine = DesktopAudioEngine(
+                ffmpegResolver = { null },
+                sinkFactory = DesktopPcmSinkFactory {
+                    when (openIdx.getAndIncrement()) {
+                        0 -> sinkA1
+                        1 -> sinkA2
+                        2 -> sinkB1
+                        else -> ControlledPcmSink()
+                    }
+                },
+                prewarmFfmpegProbe = false
+            )
+            controller = DesktopPlaybackController(engine, scanner, repo, store, scope)
+            gatedDispatcher.drainAll()
+
+            val trackA = MediaTrack(
+                id = wavA.toURI().toString(),
+                uri = wavA.toURI().toString(),
+                contentPath = wavA.absolutePath,
+                title = "Track A",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 1_000L
+            )
+            val trackB = MediaTrack(
+                id = wavB.toURI().toString(),
+                uri = wavB.toURI().toString(),
+                contentPath = wavB.absolutePath,
+                title = "Track B",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 1_000L
+            )
+            val queue = listOf(trackA, trackB)
+
+            controller.playTrack(trackA, queue)
+            assertTrue(a1EnteredDrain.await(5, TimeUnit.SECONDS))
+
+            gatedDispatcher.hold()
+            val completionQueued = gatedDispatcher.expectNextEnqueued()
+            releaseA1Drain.countDown()
+            assertTrue(completionQueued.await(5, TimeUnit.SECONDS))
+            val a1Thread = a1ThreadRef.get()!!
+            a1Thread.join(5_000L)
+            assertFalse(a1Thread.isAlive)
+            assertTrue(controller.positionMs.value < trackA.durationMs)
+
+            // Pause AND immediately resume BEFORE the queued completion task runs.
+            controller.pause()
+            controller.play()
+            assertTrue("Immediate resume must open a fresh sink A2", a2EnteredWrite.await(5, TimeUnit.SECONDS))
+            assertEquals(2, openIdx.get())
+
+            // Now release the stale queued completion from A1: must NOT close A2 or advance to B!
+            gatedDispatcher.releaseAndDrain()
+            assertEquals("Late A1 completion must NOT skip A2 to B", trackA.uri, controller.state.value.currentTrack?.uri)
+            assertTrue("A2 must stay playing", controller.state.value.isPlaying)
+            assertEquals("Late A1 completion must NOT close A2", 0, sinkA2.closeCount.get())
+
+            // Releasing A2 lets A2 complete normally and advance ONCE to B1.
+            releaseA2Write.countDown()
+            assertTrue("A2 normal completion must advance to B1", b1EnteredWrite.await(5, TimeUnit.SECONDS))
+            assertEquals(trackB.uri, controller.state.value.currentTrack?.uri)
+            assertEquals(3, openIdx.get())
+        } finally {
+            releaseAll.forEach { it.countDown() }
+            gatedDispatcher.releaseAndDrain()
+            controller?.close()
+            engine?.close()
+            scope.coroutineContext[Job]?.cancel()
+            repoScope.coroutineContext[Job]?.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun normalMidTrackPauseAndResumeReusesExistingLiveEngineStream() = runBlocking {
+        val tempDir = Files.createTempDirectory("shiori-h004a-normal-pause").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var controller: DesktopPlaybackController? = null
+        var engine: DesktopAudioEngine? = null
+        val releaseWrite = CountDownLatch(1)
+        try {
+            val wavA = File(tempDir, "track_a.wav").also { writeToneWav(it, channels = 1, durationMs = 120) }
+            val store = DesktopSettingsStore(
+                file = File(tempDir, "settings.json"),
+                initialDefaultFolders = listOf(tempDir.absolutePath),
+                credentialStore = InMemorySessionCredentialStore()
+            )
+            store.update {
+                it.copy(excludeUnderOneMinute = false, fadePlayEnabled = false, listenHistoryEnabled = false)
+            }
+            val scanner = DesktopAudioScanner(coverCacheDir = File(tempDir, "covers"))
+            val repo = DesktopLibraryRepository(store, scanner, scope)
+
+            val enteredWrite = CountDownLatch(1)
+            val sinkA = ControlledPcmSink(
+                onFirstWrite = {
+                    enteredWrite.countDown()
+                    awaitUninterruptibly(releaseWrite)
+                }
+            )
+            val openCount = AtomicInteger(0)
+            engine = DesktopAudioEngine(
+                ffmpegResolver = { null },
+                sinkFactory = DesktopPcmSinkFactory {
+                    openCount.incrementAndGet()
+                    sinkA
+                },
+                prewarmFfmpegProbe = false
+            )
+            controller = DesktopPlaybackController(engine, scanner, repo, store, scope)
+            val trackA = MediaTrack(
+                id = wavA.toURI().toString(),
+                uri = wavA.toURI().toString(),
+                contentPath = wavA.absolutePath,
+                title = "Track A",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 1_000L
+            )
+
+            controller.playTrack(trackA, listOf(trackA))
+            assertTrue(enteredWrite.await(5, TimeUnit.SECONDS))
+            assertTrue(engine.hasActiveSession)
+
+            controller.pause()
+            assertFalse(controller.state.value.isPlaying)
+            assertTrue("Sink must receive stop() on immediate pause", sinkA.stopCount.get() >= 1)
+
+            controller.play()
+            assertTrue(controller.state.value.isPlaying)
+            assertEquals("Normal pause/resume must reuse the existing live sink without relaunch", 1, openCount.get())
+            assertTrue("Sink must receive second start() on resume", sinkA.startCount.get() >= 2)
+
+            releaseWrite.countDown()
+        } finally {
+            releaseWrite.countDown()
+            controller?.close()
+            engine?.close()
+            scope.coroutineContext[Job]?.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stalePositionCallbackBarrierNeverOverwritesNewTrackOrSeekTarget() = runBlocking {
+        val tempDir = Files.createTempDirectory("shiori-h004a-position-race").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var controller: DesktopPlaybackController? = null
+        var engine: DesktopAudioEngine? = null
+        val releaseAll = ArrayList<CountDownLatch>()
+        try {
+            val wavA = File(tempDir, "track_a.wav").also { writeToneWav(it, channels = 1, durationMs = 200) }
+            val wavB = File(tempDir, "track_b.wav").also { writeToneWav(it, channels = 2, durationMs = 200) }
+
+            val store = DesktopSettingsStore(
+                file = File(tempDir, "settings.json"),
+                initialDefaultFolders = listOf(tempDir.absolutePath),
+                credentialStore = InMemorySessionCredentialStore()
+            )
+            store.update {
+                it.copy(excludeUnderOneMinute = false, fadePlayEnabled = false, listenHistoryEnabled = false)
+            }
+            val scanner = DesktopAudioScanner(coverCacheDir = File(tempDir, "covers"))
+            val repo = DesktopLibraryRepository(store, scanner, scope)
+
+            val aChunk2Entered = CountDownLatch(1)
+            val releaseAChunk2 = CountDownLatch(1).also { releaseAll.add(it) }
+            val aThreadRef = AtomicReference<Thread?>(null)
+            val bChunk1Entered = CountDownLatch(1)
+            val releaseBChunk1 = CountDownLatch(1).also { releaseAll.add(it) }
+            val bSeekChunk1Entered = CountDownLatch(1)
+            val releaseBSeekChunk1 = CountDownLatch(1).also { releaseAll.add(it) }
+
+            val sinkA = ControlledPcmSink(
+                onWrite = { writeIdx ->
+                    if (writeIdx == 2) {
+                        aThreadRef.set(Thread.currentThread())
+                        aChunk2Entered.countDown()
+                        awaitUninterruptibly(releaseAChunk2)
+                    }
+                }
+            )
+            val sinkB = ControlledPcmSink(
+                onFirstWrite = {
+                    bChunk1Entered.countDown()
+                    awaitUninterruptibly(releaseBChunk1)
+                }
+            )
+            val sinkBSeek = ControlledPcmSink(
+                onFirstWrite = {
+                    bSeekChunk1Entered.countDown()
+                    awaitUninterruptibly(releaseBSeekChunk1)
+                }
+            )
+
+            val openIdx = AtomicInteger(0)
+            engine = DesktopAudioEngine(
+                ffmpegResolver = { null },
+                sinkFactory = DesktopPcmSinkFactory {
+                    when (openIdx.getAndIncrement()) {
+                        0 -> sinkA
+                        1 -> sinkB
+                        2 -> sinkBSeek
+                        else -> ControlledPcmSink()
+                    }
+                },
+                prewarmFfmpegProbe = false
+            )
+            controller = DesktopPlaybackController(engine, scanner, repo, store, scope)
+
+            val trackA = MediaTrack(
+                id = wavA.toURI().toString(),
+                uri = wavA.toURI().toString(),
+                contentPath = wavA.absolutePath,
+                title = "Track A",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 1_000L
+            )
+            val trackB = MediaTrack(
+                id = wavB.toURI().toString(),
+                uri = wavB.toURI().toString(),
+                contentPath = wavB.absolutePath,
+                title = "Track B",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 1_000L
+            )
+            val queue = listOf(trackA, trackB)
+
+            // 1. Start Track A; let chunk 1 report a non-zero position, then block A inside chunk 2 write().
+            controller.playTrack(trackA, queue)
+            assertTrue("Track A must reach write #2", aChunk2Entered.await(5, TimeUnit.SECONDS))
+            val aRequestId = controller.currentStreamRequestIdForTest()
+            assertTrue("Track A must have reported non-zero position", controller.positionMs.value > 0L)
+
+            // Arm a concurrent worker poised at a barrier right before invoking the controller's position updater
+            // with Track A's stale requestId and a high position (777 ms).
+            val stalePosReady = CountDownLatch(1)
+            val releaseStalePos = CountDownLatch(1).also { releaseAll.add(it) }
+            val stalePosThread = Thread({
+                stalePosReady.countDown()
+                awaitUninterruptibly(releaseStalePos)
+                controller.applyPositionUpdateForRequest(
+                    track = trackA,
+                    requestId = aRequestId,
+                    activeGeneration = 1L,
+                    activeEntryId = null,
+                    activeResourceId = null,
+                    pos = 777L
+                )
+            }, "h004a-stale-pos-switch").apply {
+                isDaemon = true
+                start()
+            }
+            assertTrue(stalePosReady.await(5, TimeUnit.SECONDS))
+
+            // 2. Switch to Track B (resets positionMs to 0L; sinkB blocks before B emits any position).
+            controller.skipToQueueIndex(1)
+            assertTrue("Track B must enter write #1", bChunk1Entered.await(5, TimeUnit.SECONDS))
+            assertEquals(trackB.uri, controller.state.value.currentTrack?.uri)
+            assertEquals(0L, controller.positionMs.value)
+
+            // 3. Release BOTH the real blocked engine thread A AND the poised controller stale position thread.
+            releaseAChunk2.countDown()
+            releaseStalePos.countDown()
+            val threadA = aThreadRef.get()!!
+            threadA.join(5_000L)
+            stalePosThread.join(5_000L)
+            assertFalse(threadA.isAlive)
+            assertFalse(stalePosThread.isAlive)
+
+            assertEquals("Stale Track A position must NEVER overwrite Track B's 0 ms position", 0L, controller.positionMs.value)
+            assertEquals(trackB.uri, controller.state.value.currentTrack?.uri)
+
+            // 4. Same-track seekTo barrier: poise a stale Track B pre-seek position (888 ms), seek to 250 ms, release.
+            val bPreSeekRequestId = controller.currentStreamRequestIdForTest()
+            val preSeekReady = CountDownLatch(1)
+            val releasePreSeek = CountDownLatch(1).also { releaseAll.add(it) }
+            val preSeekThread = Thread({
+                preSeekReady.countDown()
+                awaitUninterruptibly(releasePreSeek)
+                controller.applyPositionUpdateForRequest(
+                    track = trackB,
+                    requestId = bPreSeekRequestId,
+                    activeGeneration = 1L,
+                    activeEntryId = null,
+                    activeResourceId = null,
+                    pos = 888L
+                )
+            }, "h004a-stale-pos-seek").apply {
+                isDaemon = true
+                start()
+            }
+            assertTrue(preSeekReady.await(5, TimeUnit.SECONDS))
+
+            controller.seekTo(250L)
+            assertTrue("Post-seek Track B stream must enter write #1", bSeekChunk1Entered.await(5, TimeUnit.SECONDS))
+            assertEquals(250L, controller.positionMs.value)
+
+            releasePreSeek.countDown()
+            preSeekThread.join(5_000L)
+            assertFalse(preSeekThread.isAlive)
+            assertEquals("Stale pre-seek position must NEVER overwrite seek target 250 ms", 250L, controller.positionMs.value)
+        } finally {
+            releaseAll.forEach { it.countDown() }
+            controller?.close()
+            engine?.close()
+            scope.coroutineContext[Job]?.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun awaitUninterruptibly(latch: CountDownLatch) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (true) {
@@ -693,21 +1187,32 @@ class DesktopH004SessionIsolationTest {
 
     private class ControlledPcmSink(
         private val onFirstWrite: (() -> Unit)? = null,
+        private val onWrite: ((Int) -> Unit)? = null,
         private val onDrain: (() -> Unit)? = null
     ) : DesktopPcmSink {
+        val startCount = AtomicInteger(0)
+        val stopCount = AtomicInteger(0)
         val closeCount = AtomicInteger(0)
-        private val firstWriteDone = AtomicInteger(0)
+        val writtenBytes = AtomicInteger(0)
+        private val writeIndex = AtomicInteger(0)
 
-        override fun start() = Unit
+        override fun start() {
+            startCount.incrementAndGet()
+        }
 
         override fun write(buffer: ByteArray, offset: Int, length: Int): Int {
-            if (firstWriteDone.compareAndSet(0, 1)) {
+            writtenBytes.addAndGet(length)
+            val idx = writeIndex.incrementAndGet()
+            if (idx == 1) {
                 onFirstWrite?.invoke()
             }
+            onWrite?.invoke(idx)
             return length
         }
 
-        override fun stop() = Unit
+        override fun stop() {
+            stopCount.incrementAndGet()
+        }
 
         override fun drain() {
             onDrain?.invoke()
