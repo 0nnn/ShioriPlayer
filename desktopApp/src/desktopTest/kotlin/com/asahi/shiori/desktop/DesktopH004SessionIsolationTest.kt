@@ -9,8 +9,8 @@ import com.asahi.shiori.desktop.data.DesktopAudioScanner
 import com.asahi.shiori.desktop.data.DesktopLibraryRepository
 import com.asahi.shiori.desktop.data.DesktopSettingsStore
 import com.asahi.shiori.domain.model.MediaTrack
-import com.asahi.shiori.domain.model.RepeatMode
 import com.asahi.shiori.domain.port.InMemorySessionCredentialStore
+import com.asahi.shiori.playback.RepeatMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
