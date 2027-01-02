@@ -71,6 +71,7 @@ class DesktopPlaybackController(
     private var queueEntries: List<PlaybackQueueEntry> = emptyList()
     private var currentEntryId: String? = null
     private var sessionGeneration: Long = 0L
+    private var activeStreamRequestId: Long = 0L
     private var hasActiveEngineStream: Boolean = false
     @Volatile
     private var hasUserStartedPlayback: Boolean = false
@@ -114,6 +115,10 @@ class DesktopPlaybackController(
         sleepTimerManager?.attachPlaybackHooks(
             isTrackPlaying = { _state.value.isPlaying },
             onShutdown = {
+                synchronized(sessionLock) {
+                    activeStreamRequestId += 1L
+                    hasActiveEngineStream = false
+                }
                 pause()
                 engine.stop()
             }
@@ -311,23 +316,38 @@ class DesktopPlaybackController(
         } else {
             _positionMs.value.coerceAtLeast(0L)
         }
-        val (needsLaunch, activeGen, activeEntryId, activeResourceId) = synchronized(sessionLock) {
+        val launchInfo = synchronized(sessionLock) {
             val restartAtZero = _positionMs.value >= current.durationMs && current.durationMs > 0L
             val launchNeeded = !hasActiveEngineStream || restartAtZero
             if (launchNeeded) {
                 sessionGeneration += 1L
+                activeStreamRequestId += 1L
                 hasActiveEngineStream = true
             }
             val entry = queueEntries.getOrNull(current.currentIndex)
-            PlayLaunchInfo(launchNeeded, sessionGeneration, entry?.entryId ?: currentEntryId, entry?.resourceId)
+            PlayLaunchInfo(
+                needsLaunch = launchNeeded,
+                generation = sessionGeneration,
+                requestId = activeStreamRequestId,
+                entryId = entry?.entryId ?: currentEntryId,
+                resourceId = entry?.resourceId
+            )
         }
         val fadeEnabled = settingsStore.settings.value.fadePlayEnabled
         historyTracker.startLoop(elapsedClockMs())
         _state.update { it.copy(isPlaying = true) }
-        if (needsLaunch) {
+        if (launchInfo.needsLaunch) {
             _positionMs.value = startPos
             updateLyricIndex(startPos)
-            launchAudioStream(track, startPos, activeGen, activeEntryId, activeResourceId, fadeIn = fadeEnabled)
+            launchAudioStream(
+                track = track,
+                startMs = startPos,
+                activeGeneration = launchInfo.generation,
+                requestId = launchInfo.requestId,
+                activeEntryId = launchInfo.entryId,
+                activeResourceId = launchInfo.resourceId,
+                fadeIn = fadeEnabled
+            )
             commitSessionSnapshot(async = true)
         } else {
             engine.resume(fadeIn = fadeEnabled)
@@ -347,20 +367,34 @@ class DesktopPlaybackController(
         val track = current.currentTrack ?: return
         val maxDur = current.durationMs.coerceAtLeast(0L)
         val targetMs = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
-        val (activeGen, activeEntryId, activeResourceId) = synchronized(sessionLock) {
+        val launchInfo = synchronized(sessionLock) {
             val entry = queueEntries.getOrNull(current.currentIndex)
-            if (current.isPlaying) {
-                hasActiveEngineStream = true
-            } else {
-                engine.stop()
-                hasActiveEngineStream = false
-            }
-            Triple(sessionGeneration, entry?.entryId ?: currentEntryId, entry?.resourceId)
+            activeStreamRequestId += 1L
+            hasActiveEngineStream = current.isPlaying
+            PlayLaunchInfo(
+                needsLaunch = current.isPlaying,
+                generation = sessionGeneration,
+                requestId = activeStreamRequestId,
+                entryId = entry?.entryId ?: currentEntryId,
+                resourceId = entry?.resourceId
+            )
+        }
+        if (!launchInfo.needsLaunch) {
+            engine.stop()
         }
         _positionMs.value = targetMs
         updateLyricIndex(targetMs)
-        if (current.isPlaying) {
-            launchAudioStream(track, targetMs, activeGen, activeEntryId, activeResourceId, fadeIn = false)
+        if (launchInfo.needsLaunch) {
+            _lastError.value = null
+            launchAudioStream(
+                track = track,
+                startMs = targetMs,
+                activeGeneration = launchInfo.generation,
+                requestId = launchInfo.requestId,
+                activeEntryId = launchInfo.entryId,
+                activeResourceId = launchInfo.resourceId,
+                fadeIn = false
+            )
         }
         commitSessionSnapshot(async = true)
     }
@@ -490,14 +524,15 @@ class DesktopPlaybackController(
         val current = _state.value
         if (index !in current.queue.indices) return
         if (current.queue.size == 1) {
-            engine.stop()
-            historyTracker.onPaused()
             synchronized(sessionLock) {
                 queueEntries = emptyList()
                 currentEntryId = null
                 sessionGeneration += 1L
+                activeStreamRequestId += 1L
                 hasActiveEngineStream = false
             }
+            engine.stop()
+            historyTracker.onPaused()
             _positionMs.value = 0L
             _state.update {
                 it.copy(
@@ -577,6 +612,10 @@ class DesktopPlaybackController(
     }
 
     override fun close() {
+        synchronized(sessionLock) {
+            activeStreamRequestId += 1L
+            hasActiveEngineStream = false
+        }
         if (hasUserStartedPlayback || _state.value.currentTrack != null) {
             commitSessionSnapshot(async = false)
         }
@@ -590,6 +629,7 @@ class DesktopPlaybackController(
     private data class PlayLaunchInfo(
         val needsLaunch: Boolean,
         val generation: Long,
+        val requestId: Long,
         val entryId: String?,
         val resourceId: String?
     )
@@ -661,12 +701,13 @@ class DesktopPlaybackController(
         _positionMs.value = startMs
 
         val activeEntry = entries.getOrNull(index) ?: createQueueEntry(track)
-        val activeGeneration = synchronized(sessionLock) {
+        val (activeGeneration, requestId) = synchronized(sessionLock) {
             queueEntries = entries
             currentEntryId = activeEntry.entryId
             sessionGeneration += 1L
+            activeStreamRequestId += 1L
             hasActiveEngineStream = true
-            sessionGeneration
+            sessionGeneration to activeStreamRequestId
         }
 
         historyTracker.reset(
@@ -706,6 +747,7 @@ class DesktopPlaybackController(
             track = track,
             startMs = startMs,
             activeGeneration = activeGeneration,
+            requestId = requestId,
             activeEntryId = activeEntry.entryId,
             activeResourceId = activeEntry.resourceId,
             fadeIn = settingsStore.settings.value.fadePlayEnabled
@@ -874,14 +916,22 @@ class DesktopPlaybackController(
         track: MediaTrack,
         startMs: Long,
         activeGeneration: Long,
+        requestId: Long,
         activeEntryId: String?,
         activeResourceId: String?,
         fadeIn: Boolean = false
     ) {
         val path = track.contentPath
         if (path.isNullOrBlank()) {
-            _lastError.value = "Track has no local file path"
-            _state.update { it.copy(isPlaying = false) }
+            engine.stop()
+            synchronized(sessionLock) {
+                if (activeStreamRequestId == requestId) {
+                    activeStreamRequestId += 1L
+                    hasActiveEngineStream = false
+                    _lastError.value = "Track has no local file path"
+                    _state.update { it.copy(isPlaying = false) }
+                }
+            }
             return
         }
         val file = File(path)
@@ -891,8 +941,9 @@ class DesktopPlaybackController(
             fadeIn = fadeIn,
             onPositionMs = { pos ->
                 if (!_state.value.isPlaying) return@playFile
-                val generationMatches = synchronized(sessionLock) { sessionGeneration == activeGeneration }
-                if (!generationMatches) return@playFile
+                val currentGenerationForSave = synchronized(sessionLock) {
+                    if (activeStreamRequestId != requestId) null else sessionGeneration
+                } ?: return@playFile
                 _positionMs.value = pos
                 updateLyricIndex(pos)
                 val nowElapsed = elapsedClockMs()
@@ -917,10 +968,11 @@ class DesktopPlaybackController(
                     nowElapsed - lastProgressSaveElapsedMs >= PROGRESS_SAVE_INTERVAL_MS
                 ) {
                     lastProgressSaveElapsedMs = nowElapsed
+                    val saveGen = currentGenerationForSave.coerceAtLeast(activeGeneration)
                     scope.launch(Dispatchers.IO) {
                         synchronized(snapshotWriteLock) {
                             store.saveProgressIfGeneration(
-                                generation = activeGeneration,
+                                generation = saveGen,
                                 currentEntryId = activeEntryId,
                                 positionMs = pos
                             )
@@ -930,15 +982,29 @@ class DesktopPlaybackController(
             },
             onCompleted = {
                 scope.launch {
-                    handleTrackCompleted()
+                    val shouldHandle = synchronized(sessionLock) {
+                        if (activeStreamRequestId == requestId && _state.value.isPlaying) {
+                            activeStreamRequestId += 1L
+                            hasActiveEngineStream = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldHandle) {
+                        handleTrackCompleted()
+                    }
                 }
             },
             onError = { message ->
-                _lastError.value = message
                 synchronized(sessionLock) {
-                    hasActiveEngineStream = false
+                    if (activeStreamRequestId == requestId) {
+                        activeStreamRequestId += 1L
+                        hasActiveEngineStream = false
+                        _lastError.value = message
+                        _state.update { it.copy(isPlaying = false) }
+                    }
                 }
-                _state.update { it.copy(isPlaying = false) }
             }
         )
     }

@@ -172,9 +172,19 @@ class DesktopAudioEngine internal constructor(
     @Volatile
     private var workerThread: Thread? = null
 
+    // Guarded by `lock`.
+    private var activeSessionId: Long = 0L
+    private var activeResources: SessionResources? = null
+
+    private class SessionResources {
+        var process: Process? = null
+        var sink: DesktopPcmSink? = null
+    }
+
     private val shutdownHook = Thread {
-        runCatching { activeProcess?.destroyForcibly() }
-        runCatching { activeSink?.close() }
+        val (proc, sink) = synchronized(lock) { activeProcess to activeSink }
+        runCatching { proc?.destroyForcibly() }
+        runCatching { sink?.close() }
     }
 
     init {
@@ -211,77 +221,106 @@ class DesktopAudioEngine internal constructor(
         onCompleted: () -> Unit,
         onError: (String) -> Unit
     ) {
-        stopInternal()
         if (!file.exists() || !file.isFile) {
+            stopInternal()
             onError("Audio file not found: ${file.name}")
             return
         }
 
-        val sessionId = sessionCounter.incrementAndGet()
-        transportState.set(TRANSPORT_PLAYING)
-        pendingFadeCommand.set(FADE_CMD_NONE)
-
-        val thread = Thread({
-            try {
-                val ext = file.extension.lowercase(Locale.ROOT)
-                val resolvedFfmpeg = ffmpegExecutable
-                if (resolvedFfmpeg != null) {
-                    streamViaFfmpeg(
-                        executable = resolvedFfmpeg,
-                        file = file,
-                        startMs = startMs.coerceAtLeast(0L),
-                        fadeIn = fadeIn,
-                        sessionId = sessionId,
-                        onPositionMs = onPositionMs,
-                        onCompleted = onCompleted,
-                        onError = onError
-                    )
-                } else if (ext == "wav" || ext == "aiff" || ext == "aif" || ext == "au") {
-                    streamViaJavaSound(
-                        file = file,
-                        startMs = startMs.coerceAtLeast(0L),
-                        fadeIn = fadeIn,
-                        sessionId = sessionId,
-                        onPositionMs = onPositionMs,
-                        onCompleted = onCompleted,
-                        onError = onError
-                    )
-                } else {
-                    onError("Cannot decode .$ext without ffmpeg on PATH")
-                }
-            } catch (t: Throwable) {
-                if (sessionCounter.get() == sessionId) {
-                    onError(t.message ?: "Playback error (${t.javaClass.simpleName})")
-                }
-            } finally {
-                if (sessionCounter.get() == sessionId) {
-                    releaseCurrentResources()
-                }
-            }
-        }, "shiori-desktop-audio-$sessionId").apply {
-            isDaemon = true
-        }
+        val prevSink: DesktopPcmSink?
+        val prevProcess: Process?
+        val prevThread: Thread?
+        val sessionId: Long
+        val sessionResources = SessionResources()
+        lateinit var thread: Thread
 
         synchronized(lock) {
+            prevSink = activeSink
+            activeSink = null
+            prevProcess = activeProcess
+            activeProcess = null
+            prevThread = workerThread
+            workerThread = null
+            activeResources?.let { prev ->
+                prev.sink = null
+                prev.process = null
+            }
+            activeStreamInfo = null
+
+            sessionId = sessionCounter.incrementAndGet()
+            activeSessionId = sessionId
+            activeResources = sessionResources
+            transportState.set(TRANSPORT_PLAYING)
+            pendingFadeCommand.set(FADE_CMD_NONE)
+
+            thread = Thread({
+                try {
+                    if (!isSessionCurrent(sessionId)) return@Thread
+                    val ext = file.extension.lowercase(Locale.ROOT)
+                    val resolvedFfmpeg = ffmpegExecutable
+                    if (!isSessionCurrent(sessionId)) return@Thread
+                    if (resolvedFfmpeg != null) {
+                        streamViaFfmpeg(
+                            executable = resolvedFfmpeg,
+                            file = file,
+                            startMs = startMs.coerceAtLeast(0L),
+                            fadeIn = fadeIn,
+                            sessionId = sessionId,
+                            sessionResources = sessionResources,
+                            onPositionMs = onPositionMs,
+                            onCompleted = onCompleted,
+                            onError = onError
+                        )
+                    } else if (ext == "wav" || ext == "aiff" || ext == "aif" || ext == "au") {
+                        streamViaJavaSound(
+                            file = file,
+                            startMs = startMs.coerceAtLeast(0L),
+                            fadeIn = fadeIn,
+                            sessionId = sessionId,
+                            sessionResources = sessionResources,
+                            onPositionMs = onPositionMs,
+                            onCompleted = onCompleted,
+                            onError = onError
+                        )
+                    } else {
+                        deliverErrorIfCurrent(sessionId, "Cannot decode .$ext without ffmpeg on PATH", onError)
+                    }
+                } catch (t: Throwable) {
+                    deliverErrorIfCurrent(
+                        sessionId,
+                        t.message ?: "Playback error (${t.javaClass.simpleName})",
+                        onError
+                    )
+                } finally {
+                    releaseSessionResources(sessionId, sessionResources)
+                }
+            }, "shiori-desktop-audio-$sessionId").apply {
+                isDaemon = true
+            }
             workerThread = thread
         }
+
+        closeDetachedResources(prevSink, prevProcess)
+        prevThread?.interrupt()
         thread.start()
     }
 
     fun pause(fadeOut: Boolean = false) {
-        if (fadeOut && activeSink != null && transportState.compareAndSet(TRANSPORT_PLAYING, TRANSPORT_FADING_OUT)) {
+        val sink = synchronized(lock) { activeSink }
+        if (fadeOut && sink != null && transportState.compareAndSet(TRANSPORT_PLAYING, TRANSPORT_FADING_OUT)) {
             pendingFadeCommand.set(FADE_CMD_FADE_OUT)
             return
         }
         transportState.set(TRANSPORT_PAUSED)
         pendingFadeCommand.set(FADE_CMD_IMMEDIATE_PAUSE)
-        runCatching { activeSink?.stop() }
+        runCatching { sink?.stop() }
     }
 
     fun resume(fadeIn: Boolean = false) {
+        val sink = synchronized(lock) { activeSink }
         pendingFadeCommand.set(if (fadeIn) FADE_CMD_FADE_IN else FADE_CMD_IMMEDIATE_FULL)
         transportState.set(TRANSPORT_PLAYING)
-        runCatching { activeSink?.start() }
+        runCatching { sink?.start() }
     }
 
     fun stop() {
@@ -293,30 +332,113 @@ class DesktopAudioEngine internal constructor(
         runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHook) }
     }
 
-    private fun stopInternal() {
-        sessionCounter.incrementAndGet()
-        transportState.set(TRANSPORT_PAUSED)
-        pendingFadeCommand.set(FADE_CMD_NONE)
-        activeStreamInfo = null
-        releaseCurrentResources()
-        val prevThread = synchronized(lock) {
-            val t = workerThread
-            workerThread = null
-            t
+    private fun isSessionCurrent(sessionId: Long): Boolean = sessionCounter.get() == sessionId
+
+    private fun deliverErrorIfCurrent(sessionId: Long, message: String, onError: (String) -> Unit) {
+        if (isSessionCurrent(sessionId)) {
+            onError(message)
         }
-        prevThread?.interrupt()
     }
 
-    private fun releaseCurrentResources() {
+    private fun deliverCompletedIfCurrent(sessionId: Long, onCompleted: () -> Unit) {
+        if (isSessionCurrent(sessionId)) {
+            onCompleted()
+        }
+    }
+
+    private fun attachProcess(sessionId: Long, process: Process, resources: SessionResources): Boolean {
         synchronized(lock) {
-            runCatching {
-                activeSink?.stop()
-                activeSink?.flush()
-                activeSink?.close()
+            if (activeSessionId != sessionId || sessionCounter.get() != sessionId) {
+                return false
             }
+            activeProcess = process
+            resources.process = process
+            return true
+        }
+    }
+
+    private fun attachSinkAndStreamInfo(
+        sessionId: Long,
+        sink: DesktopPcmSink,
+        streamInfo: ActiveStreamChannelInfo,
+        resources: SessionResources
+    ): Boolean {
+        synchronized(lock) {
+            if (activeSessionId != sessionId || sessionCounter.get() != sessionId) {
+                return false
+            }
+            activeSink = sink
+            activeStreamInfo = streamInfo
+            resources.sink = sink
+            return true
+        }
+    }
+
+    private fun stopInternal() {
+        val sinkToClose: DesktopPcmSink?
+        val processToKill: Process?
+        val threadToInterrupt: Thread?
+        synchronized(lock) {
+            sessionCounter.incrementAndGet()
+            activeSessionId = 0L
+            transportState.set(TRANSPORT_PAUSED)
+            pendingFadeCommand.set(FADE_CMD_NONE)
+            activeStreamInfo = null
+            sinkToClose = activeSink
             activeSink = null
-            runCatching { activeProcess?.destroyForcibly() }
+            processToKill = activeProcess
             activeProcess = null
+            activeResources?.let { prev ->
+                prev.sink = null
+                prev.process = null
+            }
+            activeResources = null
+            threadToInterrupt = workerThread
+            workerThread = null
+        }
+        closeDetachedResources(sinkToClose, processToKill)
+        threadToInterrupt?.interrupt()
+    }
+
+    private fun releaseSessionResources(sessionId: Long, resources: SessionResources) {
+        val sinkToClose: DesktopPcmSink?
+        val processToKill: Process?
+        synchronized(lock) {
+            val isOwner = activeSessionId == sessionId && sessionCounter.get() == sessionId
+            if (isOwner) {
+                sinkToClose = activeSink ?: resources.sink
+                activeSink = null
+                processToKill = activeProcess ?: resources.process
+                activeProcess = null
+                resources.sink = null
+                resources.process = null
+                if (activeResources === resources) {
+                    activeResources = null
+                }
+                if (workerThread === Thread.currentThread()) {
+                    workerThread = null
+                }
+            } else {
+                // Ownership already transferred to stopInternal() or a newer session:
+                // never touch activeSink/activeProcess/activeStreamInfo/workerThread.
+                // Only clean up any un-detached local references owned by this stale session.
+                sinkToClose = resources.sink
+                processToKill = resources.process
+                resources.sink = null
+                resources.process = null
+            }
+        }
+        closeDetachedResources(sinkToClose, processToKill)
+    }
+
+    private fun closeDetachedResources(sink: DesktopPcmSink?, process: Process?) {
+        if (sink != null) {
+            runCatching { sink.stop() }
+            runCatching { sink.flush() }
+            runCatching { sink.close() }
+        }
+        if (process != null) {
+            runCatching { process.destroyForcibly() }
         }
     }
 
@@ -326,6 +448,7 @@ class DesktopAudioEngine internal constructor(
         startMs: Long,
         fadeIn: Boolean,
         sessionId: Long,
+        sessionResources: SessionResources,
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
         onError: (String) -> Unit
@@ -347,12 +470,9 @@ class DesktopAudioEngine internal constructor(
             .redirectErrorStream(false)
             .start()
 
-        synchronized(lock) {
-            if (sessionCounter.get() != sessionId) {
-                process.destroyForcibly()
-                return
-            }
-            activeProcess = process
+        if (!attachProcess(sessionId, process, sessionResources)) {
+            runCatching { process.destroyForcibly() }
+            return
         }
 
         val parserLock = Any()
@@ -390,44 +510,39 @@ class DesktopAudioEngine internal constructor(
         try {
             headerReadyLatch.await(FFMPEG_HEADER_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
-            if (sessionCounter.get() != sessionId) return
+            if (!isSessionCurrent(sessionId)) return
         }
-        if (sessionCounter.get() != sessionId) return
+        if (!isSessionCurrent(sessionId)) return
 
         if (!process.isAlive) {
             val earlyExitCode = runCatching { process.exitValue() }.getOrDefault(-1)
             if (earlyExitCode != 0) {
                 runCatching { stderrThread.join(1000L) }
-                if (sessionCounter.get() != sessionId) return
+                if (!isSessionCurrent(sessionId)) return
                 val errorText = synchronized(parserLock) { stderrParser.formatErrorSummary(earlyExitCode) }
-                onError(errorText)
+                deliverErrorIfCurrent(sessionId, errorText, onError)
                 return
             }
         }
 
         val probe = probeSnapshot.get() ?: synchronized(parserLock) { stderrParser.snapshot() }
         val sink = sinkFactory.open(format) ?: run {
-            process.destroyForcibly()
-            onError("No available desktop audio output device")
+            runCatching { process.destroyForcibly() }
+            deliverErrorIfCurrent(sessionId, "No available desktop audio output device", onError)
             return
         }
 
-        synchronized(lock) {
-            if (sessionCounter.get() != sessionId) {
-                runCatching { sink.close() }
-                process.destroyForcibly()
-                return
-            }
-            activeSink = sink
-        }
-
-        activeStreamInfo = ActiveStreamChannelInfo(
+        val streamInfo = ActiveStreamChannelInfo(
             sourceChannels = probe.sourceChannels,
             outputChannels = outputChannels,
             sampleRateHz = sampleRate,
             decoderBackend = DesktopDecoderBackend.FFMPEG,
             selectedStreamId = probe.selectedStreamId
         )
+        if (!attachSinkAndStreamInfo(sessionId, sink, streamInfo, sessionResources)) {
+            closeDetachedResources(sink, null)
+            return
+        }
 
         val completedNormally = pumpPcmStream(
             input = process.inputStream,
@@ -444,13 +559,13 @@ class DesktopAudioEngine internal constructor(
 
         val exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
         runCatching { stderrThread.join(1000L) }
-        if (sessionCounter.get() != sessionId) return
+        if (!isSessionCurrent(sessionId)) return
         if (completedNormally && exitCode == 0) {
             runCatching { sink.drain() }
-            onCompleted()
+            deliverCompletedIfCurrent(sessionId, onCompleted)
         } else if (exitCode != 0) {
             val errorText = synchronized(parserLock) { stderrParser.formatErrorSummary(exitCode) }
-            onError(errorText)
+            deliverErrorIfCurrent(sessionId, errorText, onError)
         }
     }
 
@@ -459,6 +574,7 @@ class DesktopAudioEngine internal constructor(
         startMs: Long,
         fadeIn: Boolean,
         sessionId: Long,
+        sessionResources: SessionResources,
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
         onError: (String) -> Unit
@@ -483,26 +599,23 @@ class DesktopAudioEngine internal constructor(
                     val bytesToSkip = ((startMs * sampleRate) / 1000L) * frameBytes
                     skipFully(pcmStream, bytesToSkip)
                 }
+                if (!isSessionCurrent(sessionId)) return
 
                 val sink = sinkFactory.open(targetFormat) ?: run {
-                    onError("No available desktop audio output device")
+                    deliverErrorIfCurrent(sessionId, "No available desktop audio output device", onError)
                     return
                 }
-                synchronized(lock) {
-                    if (sessionCounter.get() != sessionId) {
-                        runCatching { sink.close() }
-                        return
-                    }
-                    activeSink = sink
-                }
-
-                activeStreamInfo = ActiveStreamChannelInfo(
+                val streamInfo = ActiveStreamChannelInfo(
                     sourceChannels = sourceChannels,
                     outputChannels = outputChannels,
                     sampleRateHz = sampleRate,
                     decoderBackend = DesktopDecoderBackend.JAVA_SOUND,
                     selectedStreamId = null
                 )
+                if (!attachSinkAndStreamInfo(sessionId, sink, streamInfo, sessionResources)) {
+                    closeDetachedResources(sink, null)
+                    return
+                }
 
                 val completedNormally = pumpPcmStream(
                     input = pcmStream,
@@ -516,9 +629,9 @@ class DesktopAudioEngine internal constructor(
                     sessionId = sessionId,
                     onPositionMs = onPositionMs
                 )
-                if (completedNormally && sessionCounter.get() == sessionId) {
+                if (completedNormally && isSessionCurrent(sessionId)) {
                     runCatching { sink.drain() }
-                    onCompleted()
+                    deliverCompletedIfCurrent(sessionId, onCompleted)
                 }
             }
         }
@@ -572,8 +685,9 @@ class DesktopAudioEngine internal constructor(
         var bytesWritten = 0L
         var lastReportMs = 0L
 
+        if (!isSessionCurrent(sessionId)) return false
         sink.start()
-        while (sessionCounter.get() == sessionId) {
+        while (isSessionCurrent(sessionId)) {
             when (pendingFadeCommand.getAndSet(FADE_CMD_NONE)) {
                 FADE_CMD_FADE_IN -> fadeEnvelope.startFadeIn(AudioFadeEnvelope.DEFAULT_PLAY_FADE_IN_MS)
                 FADE_CMD_FADE_OUT -> fadeEnvelope.startFadeOut(AudioFadeEnvelope.DEFAULT_PAUSE_FADE_OUT_MS)
@@ -626,6 +740,7 @@ class DesktopAudioEngine internal constructor(
                 )
 
                 sink.write(buffer, 0, alignedBytes)
+                if (!isSessionCurrent(sessionId)) return false
                 bytesWritten += alignedBytes
 
                 val posMs = startMs + ((bytesWritten / frameBytes) * 1000L) / sampleRate
@@ -641,7 +756,9 @@ class DesktopAudioEngine internal constructor(
             leftoverBytes = nextLeftover
 
             if (transportState.get() == TRANSPORT_FADING_OUT && fadeEnvelope.isFadeOutComplete) {
-                if (transportState.compareAndSet(TRANSPORT_FADING_OUT, TRANSPORT_PAUSED)) {
+                if (isSessionCurrent(sessionId) &&
+                    transportState.compareAndSet(TRANSPORT_FADING_OUT, TRANSPORT_PAUSED)
+                ) {
                     runCatching { sink.stop() }
                 }
             }
