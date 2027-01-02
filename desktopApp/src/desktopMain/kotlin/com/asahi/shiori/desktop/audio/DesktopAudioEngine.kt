@@ -3,57 +3,47 @@ package com.asahi.shiori.desktop.audio
 import com.asahi.shiori.desktop.data.DesktopAppPaths
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.domain.model.MediaTrack
-import com.asahi.shiori.domain.model.ReplayGainMode
+import com.asahi.shiori.playback.AudioFadeEnvelope
+import com.asahi.shiori.playback.GainRampProcessor
+import com.asahi.shiori.playback.ReplayGainCalculator
+import com.asahi.shiori.playback.VocalAttenuationDsp
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.SourceDataLine
-import kotlin.math.pow
-import kotlin.math.roundToInt
 
 /**
- * Pure PCM & ReplayGain math shared by [DesktopAudioEngine] and unit tests.
+ * Desktop audio math facade delegating to `:shared-core` [ReplayGainCalculator] and [GainRampProcessor].
  */
 object DesktopAudioMath {
-    fun computeReplayGainLinear(track: MediaTrack?, settings: AppSettings): Float {
-        if (track == null || settings.replayGainMode == ReplayGainMode.OFF) return 1f
-        val (rawGainDb, peak) = when (settings.replayGainMode) {
-            ReplayGainMode.OFF -> return 1f
-            ReplayGainMode.TRACK -> track.replayGainTrackGainDb to track.replayGainTrackPeak
-            ReplayGainMode.ALBUM -> (track.replayGainAlbumGainDb ?: track.replayGainTrackGainDb) to
-                (track.replayGainAlbumPeak ?: track.replayGainTrackPeak)
-            ReplayGainMode.AUTO -> (track.replayGainTrackGainDb ?: track.replayGainAlbumGainDb) to
-                (track.replayGainTrackPeak ?: track.replayGainAlbumPeak)
-        }
-        val gainDb = (rawGainDb ?: settings.replayGainFallbackGainDb) + settings.replayGainPreampDb
-        var linear = 10.0.pow(gainDb / 20.0).toFloat()
-        if (settings.replayGainPreventClipping && peak != null && peak > 0f) {
-            val maxSafe = 1f / peak
-            if (linear > maxSafe) linear = maxSafe
-        }
-        return linear.coerceIn(0.01f, 4.0f)
-    }
+    fun computeReplayGainLinear(
+        track: MediaTrack?,
+        settings: AppSettings,
+        preferAlbumInAuto: Boolean = false
+    ): Float = ReplayGainCalculator.computeLinearGain(
+        track = track,
+        settings = settings,
+        preferAlbumInAuto = preferAlbumInAuto
+    )
 
     /**
      * Scales signed 16-bit little-endian PCM samples in-place with saturation clamping.
      */
     fun applyPcm16GainInPlace(buffer: ByteArray, length: Int, linearGain: Float) {
         if (linearGain == 1f) return
-        val safeLen = length - (length % 2)
-        var i = 0
-        while (i < safeLen) {
-            val lo = buffer[i].toInt() and 0xFF
-            val hi = buffer[i + 1].toInt()
-            val sample = (hi shl 8) or lo
-            val scaled = (sample * linearGain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            buffer[i] = (scaled and 0xFF).toByte()
-            buffer[i + 1] = ((scaled shr 8) and 0xFF).toByte()
-            i += 2
-        }
+        val ramp = GainRampProcessor()
+        ramp.flush(linearGain)
+        ramp.processPcm16LeInPlace(
+            buffer = buffer,
+            offset = 0,
+            byteLength = length - (length % 2),
+            channels = 1,
+            targetLinearGain = linearGain
+        )
     }
 }
 
@@ -62,6 +52,8 @@ object DesktopAudioMath {
  * - Primary universal path: pipes sample-accurate PCM from `ffmpeg` into `javax.sound.sampled.SourceDataLine`
  *   (decodes FLAC, ALAC, MP3, AAC/M4A, OGG, OPUS, WAV, AIFF, WMA, DSF, APE, WavPack).
  * - Zero-dependency fallback: decodes standard PCM WAV/AIFF directly through JavaSound when `ffmpeg` is absent.
+ * - Real-time DSP chain shared with Android via `:shared-core`:
+ *   [VocalAttenuationDsp] (stereo-only) -> [GainRampProcessor] -> [AudioFadeEnvelope].
  */
 class DesktopAudioEngine : AutoCloseable {
 
@@ -95,10 +87,32 @@ class DesktopAudioEngine : AutoCloseable {
 
     private val lock = Any()
     private val sessionCounter = AtomicLong(0L)
-    private val paused = AtomicBoolean(false)
+    private val transportState = AtomicInteger(TRANSPORT_PLAYING)
+    private val pendingFadeCommand = AtomicInteger(FADE_CMD_NONE)
 
     @Volatile
     private var linearGain: Float = 0.85f
+
+    @Volatile
+    private var vocalFeatureEnabled: Boolean = true
+
+    @Volatile
+    private var vocalAttenuationActive: Boolean = false
+
+    @Volatile
+    private var vocalAttenuationStrength: Float = 0.85f
+
+    val currentLinearGain: Float
+        get() = linearGain
+
+    val isVocalAttenuationEnabled: Boolean
+        get() = vocalFeatureEnabled && vocalAttenuationActive
+
+    val currentVocalStrength: Float
+        get() = vocalAttenuationStrength
+
+    val isFadingOutToPause: Boolean
+        get() = transportState.get() == TRANSPORT_FADING_OUT
 
     @Volatile
     private var activeProcess: Process? = null
@@ -125,12 +139,23 @@ class DesktopAudioEngine : AutoCloseable {
     }
 
     fun setLinearGain(gain: Float) {
-        linearGain = gain.coerceIn(0f, 4f)
+        linearGain = if (gain.isFinite()) gain.coerceIn(0f, ReplayGainCalculator.MAX_GAIN) else 1f
+    }
+
+    fun configureVocalAttenuation(
+        featureEnabled: Boolean,
+        active: Boolean,
+        strength: Float
+    ) {
+        vocalFeatureEnabled = featureEnabled
+        vocalAttenuationActive = active
+        vocalAttenuationStrength = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0.85f
     }
 
     fun playFile(
         file: File,
         startMs: Long = 0L,
+        fadeIn: Boolean = false,
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
         onError: (String) -> Unit
@@ -142,7 +167,8 @@ class DesktopAudioEngine : AutoCloseable {
         }
 
         val sessionId = sessionCounter.incrementAndGet()
-        paused.set(false)
+        transportState.set(TRANSPORT_PLAYING)
+        pendingFadeCommand.set(FADE_CMD_NONE)
 
         val thread = Thread({
             try {
@@ -153,6 +179,7 @@ class DesktopAudioEngine : AutoCloseable {
                         executable = resolvedFfmpeg,
                         file = file,
                         startMs = startMs.coerceAtLeast(0L),
+                        fadeIn = fadeIn,
                         sessionId = sessionId,
                         onPositionMs = onPositionMs,
                         onCompleted = onCompleted,
@@ -162,6 +189,7 @@ class DesktopAudioEngine : AutoCloseable {
                     streamViaJavaSound(
                         file = file,
                         startMs = startMs.coerceAtLeast(0L),
+                        fadeIn = fadeIn,
                         sessionId = sessionId,
                         onPositionMs = onPositionMs,
                         onCompleted = onCompleted,
@@ -189,13 +217,19 @@ class DesktopAudioEngine : AutoCloseable {
         thread.start()
     }
 
-    fun pause() {
-        paused.set(true)
+    fun pause(fadeOut: Boolean = false) {
+        if (fadeOut && activeLine != null && transportState.compareAndSet(TRANSPORT_PLAYING, TRANSPORT_FADING_OUT)) {
+            pendingFadeCommand.set(FADE_CMD_FADE_OUT)
+            return
+        }
+        transportState.set(TRANSPORT_PAUSED)
+        pendingFadeCommand.set(FADE_CMD_IMMEDIATE_PAUSE)
         runCatching { activeLine?.stop() }
     }
 
-    fun resume() {
-        paused.set(false)
+    fun resume(fadeIn: Boolean = false) {
+        pendingFadeCommand.set(if (fadeIn) FADE_CMD_FADE_IN else FADE_CMD_IMMEDIATE_FULL)
+        transportState.set(TRANSPORT_PLAYING)
         runCatching { activeLine?.start() }
     }
 
@@ -209,7 +243,8 @@ class DesktopAudioEngine : AutoCloseable {
 
     private fun stopInternal() {
         sessionCounter.incrementAndGet()
-        paused.set(false)
+        transportState.set(TRANSPORT_PAUSED)
+        pendingFadeCommand.set(FADE_CMD_NONE)
         releaseCurrentResources()
         val prevThread = synchronized(lock) {
             val t = workerThread
@@ -236,6 +271,7 @@ class DesktopAudioEngine : AutoCloseable {
         executable: String,
         file: File,
         startMs: Long,
+        fadeIn: Boolean,
         sessionId: Long,
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
@@ -298,8 +334,10 @@ class DesktopAudioEngine : AutoCloseable {
             input = process.inputStream,
             line = line,
             sampleRate = sampleRate,
+            channels = channels,
             frameBytes = channels * 2,
             startMs = startMs,
+            fadeIn = fadeIn,
             sessionId = sessionId,
             onPositionMs = onPositionMs
         )
@@ -320,6 +358,7 @@ class DesktopAudioEngine : AutoCloseable {
     private fun streamViaJavaSound(
         file: File,
         startMs: Long,
+        fadeIn: Boolean,
         sessionId: Long,
         onPositionMs: (Long) -> Unit,
         onCompleted: () -> Unit,
@@ -327,12 +366,13 @@ class DesktopAudioEngine : AutoCloseable {
     ) {
         AudioSystem.getAudioInputStream(file).use { rawStream ->
             val baseFormat = rawStream.format
+            val channels = baseFormat.channels.coerceAtLeast(1)
             val targetFormat = AudioFormat(
                 AudioFormat.Encoding.PCM_SIGNED,
                 baseFormat.sampleRate,
                 16,
-                baseFormat.channels.coerceAtLeast(1),
-                baseFormat.channels.coerceAtLeast(1) * 2,
+                channels,
+                channels * 2,
                 baseFormat.sampleRate,
                 false
             )
@@ -360,8 +400,10 @@ class DesktopAudioEngine : AutoCloseable {
                     input = pcmStream,
                     line = line,
                     sampleRate = sampleRate,
+                    channels = channels,
                     frameBytes = frameBytes,
                     startMs = startMs,
+                    fadeIn = fadeIn,
                     sessionId = sessionId,
                     onPositionMs = onPositionMs
                 )
@@ -377,40 +419,114 @@ class DesktopAudioEngine : AutoCloseable {
         input: InputStream,
         line: SourceDataLine,
         sampleRate: Int,
+        channels: Int,
         frameBytes: Int,
         startMs: Long,
+        fadeIn: Boolean,
         sessionId: Long,
         onPositionMs: (Long) -> Unit
     ): Boolean {
-        val buffer = ByteArray(4096)
+        // Pre-allocate all buffers and DSP processors once before the hot loop (zero per-buffer allocation).
+        val buffer = ByteArray(PCM_CHUNK_BYTES)
+        val vocalDsp = VocalAttenuationDsp().apply {
+            configure(sampleRate, channels)
+            flush(
+                snapTargetStrength = effectiveTargetStrength(
+                    featureEnabled = vocalFeatureEnabled,
+                    active = vocalAttenuationActive,
+                    strength = vocalAttenuationStrength,
+                    channels = channels
+                )
+            )
+        }
+        val gainRamp = GainRampProcessor().apply {
+            configure(sampleRate)
+            flush(linearGain)
+        }
+        val fadeEnvelope = AudioFadeEnvelope(sampleRate).apply {
+            if (fadeIn) {
+                startFadeIn(AudioFadeEnvelope.DEFAULT_PLAY_FADE_IN_MS, fromGain = 0f)
+            } else {
+                resetImmediate(1f)
+            }
+        }
+
+        var leftoverBytes = 0
         var bytesWritten = 0L
         var lastReportMs = 0L
 
         line.start()
         while (sessionCounter.get() == sessionId) {
-            if (paused.get()) {
+            when (pendingFadeCommand.getAndSet(FADE_CMD_NONE)) {
+                FADE_CMD_FADE_IN -> fadeEnvelope.startFadeIn(AudioFadeEnvelope.DEFAULT_PLAY_FADE_IN_MS)
+                FADE_CMD_FADE_OUT -> fadeEnvelope.startFadeOut(AudioFadeEnvelope.DEFAULT_PAUSE_FADE_OUT_MS)
+                FADE_CMD_IMMEDIATE_FULL -> fadeEnvelope.resetImmediate(1f)
+                FADE_CMD_IMMEDIATE_PAUSE -> fadeEnvelope.resetImmediate(0f)
+            }
+
+            if (transportState.get() == TRANSPORT_PAUSED) {
                 try {
-                    Thread.sleep(25L)
+                    Thread.sleep(20L)
                 } catch (_: InterruptedException) {
                     return false
                 }
                 continue
             }
 
-            val read = input.read(buffer)
+            val read = input.read(buffer, leftoverBytes, buffer.size - leftoverBytes)
             if (read < 0) {
                 return true
             }
             if (read == 0) continue
 
-            DesktopAudioMath.applyPcm16GainInPlace(buffer, read, linearGain)
-            line.write(buffer, 0, read)
-            bytesWritten += read
+            val totalBytes = leftoverBytes + read
+            val alignedBytes = totalBytes - (totalBytes % frameBytes)
+            val nextLeftover = totalBytes - alignedBytes
 
-            val posMs = startMs + ((bytesWritten / frameBytes) * 1000L) / sampleRate
-            if (posMs - lastReportMs >= 40L || lastReportMs == 0L) {
-                lastReportMs = posMs
-                onPositionMs(posMs)
+            if (alignedBytes > 0) {
+                vocalDsp.processPcm16LeInPlace(
+                    buffer = buffer,
+                    offset = 0,
+                    byteLength = alignedBytes,
+                    channels = channels,
+                    featureEnabled = vocalFeatureEnabled,
+                    active = vocalAttenuationActive,
+                    strength = vocalAttenuationStrength,
+                    meteringEnabled = false
+                )
+                gainRamp.processPcm16LeInPlace(
+                    buffer = buffer,
+                    offset = 0,
+                    byteLength = alignedBytes,
+                    channels = channels,
+                    targetLinearGain = linearGain
+                )
+                fadeEnvelope.applyPcm16LeInPlace(
+                    buffer = buffer,
+                    offset = 0,
+                    byteLength = alignedBytes,
+                    channels = channels
+                )
+
+                line.write(buffer, 0, alignedBytes)
+                bytesWritten += alignedBytes
+
+                val posMs = startMs + ((bytesWritten / frameBytes) * 1000L) / sampleRate
+                if (posMs - lastReportMs >= 40L || lastReportMs == 0L) {
+                    lastReportMs = posMs
+                    onPositionMs(posMs)
+                }
+            }
+
+            if (nextLeftover > 0) {
+                System.arraycopy(buffer, alignedBytes, buffer, 0, nextLeftover)
+            }
+            leftoverBytes = nextLeftover
+
+            if (transportState.get() == TRANSPORT_FADING_OUT && fadeEnvelope.isFadeOutComplete) {
+                if (transportState.compareAndSet(TRANSPORT_FADING_OUT, TRANSPORT_PAUSED)) {
+                    runCatching { line.stop() }
+                }
             }
         }
         return false
@@ -419,7 +535,7 @@ class DesktopAudioEngine : AutoCloseable {
     private fun openLine(format: AudioFormat): SourceDataLine? {
         return runCatching {
             AudioSystem.getSourceDataLine(format).apply {
-                open(format, 16384)
+                open(format, 8192)
             }
         }.getOrNull()
     }
@@ -435,6 +551,17 @@ class DesktopAudioEngine : AutoCloseable {
     }
 
     companion object {
+        private const val PCM_CHUNK_BYTES = 2048
+        private const val TRANSPORT_PLAYING = 0
+        private const val TRANSPORT_FADING_OUT = 1
+        private const val TRANSPORT_PAUSED = 2
+
+        private const val FADE_CMD_NONE = 0
+        private const val FADE_CMD_FADE_IN = 1
+        private const val FADE_CMD_FADE_OUT = 2
+        private const val FADE_CMD_IMMEDIATE_FULL = 3
+        private const val FADE_CMD_IMMEDIATE_PAUSE = 4
+
         fun resolveFfmpegExecutable(): String? {
             val binaryName = if (DesktopAppPaths.isWindows) "ffmpeg.exe" else "ffmpeg"
             val appDir = System.getProperty("compose.application.resources.dir")?.let(::File)

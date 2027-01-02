@@ -481,12 +481,24 @@ class PlaybackService : MediaSessionService() {
         val albumPeak = extras?.takeIf { it.containsKey(Track.EXTRA_RG_ALBUM_PEAK) }
             ?.getFloat(Track.EXTRA_RG_ALBUM_PEAK)
 
-        val currentAlbum = item?.mediaMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+        val currentAlbum = item?.mediaMetadata?.albumTitle?.toString()
         val idx = player.currentMediaItemIndex
-        val preferAlbumInAuto = !player.shuffleModeEnabled && currentAlbum != null && (
-            (idx > 0 && player.getMediaItemAt(idx - 1).mediaMetadata.albumTitle?.toString() == currentAlbum) ||
-                (idx + 1 < player.mediaItemCount && player.getMediaItemAt(idx + 1).mediaMetadata.albumTitle?.toString() == currentAlbum)
-            )
+        val previousAlbum = if (idx > 0 && idx <= player.mediaItemCount) {
+            player.getMediaItemAt(idx - 1).mediaMetadata.albumTitle?.toString()
+        } else {
+            null
+        }
+        val nextAlbum = if (idx >= 0 && idx + 1 < player.mediaItemCount) {
+            player.getMediaItemAt(idx + 1).mediaMetadata.albumTitle?.toString()
+        } else {
+            null
+        }
+        val preferAlbumInAuto = ReplayGainCalculator.shouldPreferAlbumInAuto(
+            previousAlbum = previousAlbum,
+            currentAlbum = currentAlbum,
+            nextAlbum = nextAlbum,
+            shuffleEnabled = player.shuffleModeEnabled
+        )
 
         replayGainProcessor.targetLinearGain = ReplayGainCalculator.computeLinearGain(
             mode = settings.replayGainMode,
@@ -555,8 +567,10 @@ class PlaybackService : MediaSessionService() {
                     val remainingMs = durationMs - posMs
                     if (remainingMs in 0..fadeWindowMs) {
                         isCrossfadeDucking = true
-                        val targetVol = (0.08f + 0.92f * (remainingMs.toFloat() / fadeWindowMs.toFloat()))
-                            .coerceIn(0.08f, 1f)
+                        val targetVol = AudioFadeEnvelope.crossfadeDuckingGain(
+                            remainingMs = remainingMs,
+                            windowMs = fadeWindowMs
+                        )
                         fadeController.applyCrossfadeDucking(player, targetVol)
                     } else if (isCrossfadeDucking) {
                         isCrossfadeDucking = false

@@ -311,7 +311,8 @@ class PlaybackController @Inject constructor(
         clearRestoreGuard()
         appScope.launch(mainDispatcher) {
             val controller = mediaController ?: return@launch
-            if (controller.isPlaying) {
+            if (_state.value.isPlaying && controller.isPlaying) {
+                _state.update { it.copy(isPlaying = false) }
                 controller.pause()
             } else {
                 hasUserStartedPlayback = true
@@ -337,7 +338,11 @@ class PlaybackController @Inject constructor(
 
     fun pause() {
         appScope.launch(mainDispatcher) {
-            mediaController?.pause()
+            val controller = mediaController ?: return@launch
+            if (_state.value.isPlaying) {
+                _state.update { it.copy(isPlaying = false) }
+            }
+            controller.pause()
         }
     }
 

@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
  */
 class FadeController(
     private val scope: CoroutineScope,
-    private val defaultFadeDurationMs: Long = 200L
+    private val defaultFadeDurationMs: Long = AudioFadeEnvelope.DEFAULT_PAUSE_FADE_OUT_MS
 ) {
     private var fadeJob: Job? = null
 
@@ -82,7 +82,7 @@ class FadeController(
 
     fun applyCrossfadeDucking(player: ExoPlayer, targetVolume: Float) {
         if (fadeJob?.isActive == true || isFadingToPause) return
-        player.volume = targetVolume.coerceIn(0.08f, 1f)
+        player.volume = targetVolume.coerceIn(AudioFadeEnvelope.DEFAULT_CROSSFADE_FLOOR_GAIN, 1f)
     }
 
     fun cancel(player: ExoPlayer? = null, resetVolume: Boolean = false) {
@@ -110,11 +110,15 @@ class FadeController(
             val startMs = SystemClock.elapsedRealtime()
             while (isActive) {
                 val elapsed = SystemClock.elapsedRealtime() - startMs
-                val fraction = (elapsed.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                val vol = (from + (to - from) * fraction).coerceIn(0f, 1f)
+                val vol = AudioFadeEnvelope.evaluate(
+                    from = from,
+                    to = to,
+                    elapsedMs = elapsed,
+                    durationMs = safeDuration
+                )
                 val ok = runCatching { player.volume = vol }.isSuccess
                 if (!ok) return@launch
-                if (fraction >= 1f) {
+                if (elapsed >= safeDuration) {
                     break
                 }
                 delay(16L)

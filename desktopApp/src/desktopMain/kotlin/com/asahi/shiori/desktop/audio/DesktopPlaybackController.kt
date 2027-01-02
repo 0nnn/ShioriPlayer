@@ -21,6 +21,7 @@ import com.asahi.shiori.playback.LOCAL_SOURCE_NODE_ID
 import com.asahi.shiori.playback.ListeningHistoryTracker
 import com.asahi.shiori.playback.PlaybackSessionRestorer
 import com.asahi.shiori.playback.RepeatMode
+import com.asahi.shiori.playback.ReplayGainCalculator
 import com.asahi.shiori.playback.SessionRestoreResult
 import com.asahi.shiori.playback.SessionRestoreStatus
 import com.asahi.shiori.playback.SharedPlaybackState
@@ -108,6 +109,7 @@ class DesktopPlaybackController(
     val backendLabel: String get() = engine.backendLabel
 
     init {
+        syncDspSettings(settingsStore.settings.value)
         applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
         sleepTimerManager?.attachPlaybackHooks(
             isTrackPlaying = { _state.value.isPlaying },
@@ -117,11 +119,20 @@ class DesktopPlaybackController(
             }
         )
         scope.launch {
-            settingsStore.settings.collect {
+            settingsStore.settings.collect { settings ->
+                syncDspSettings(settings)
                 applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
                 updateLyricIndex(_positionMs.value)
             }
         }
+    }
+
+    private fun syncDspSettings(settings: com.asahi.shiori.domain.model.AppSettings) {
+        engine.configureVocalAttenuation(
+            featureEnabled = settings.vocalSeparationEnabled,
+            active = settings.vocalSeparationActive,
+            strength = settings.vocalSeparationStrength
+        )
     }
 
     /**
@@ -208,7 +219,13 @@ class DesktopPlaybackController(
                 resourceId = result.entries.getOrNull(result.currentIndex)?.resourceId
             )
             historyTracker.onPaused()
-            applyEffectiveGain(activeTrack, _state.value.volume)
+            applyEffectiveGain(
+                track = activeTrack,
+                volume = _state.value.volume,
+                queue = result.queue,
+                currentIndex = result.currentIndex,
+                shuffleEnabled = result.shuffleEnabled
+            )
             _state.update { prev ->
                 prev.copy(
                     currentTrack = activeTrack,
@@ -304,22 +321,24 @@ class DesktopPlaybackController(
             val entry = queueEntries.getOrNull(current.currentIndex)
             PlayLaunchInfo(launchNeeded, sessionGeneration, entry?.entryId ?: currentEntryId, entry?.resourceId)
         }
+        val fadeEnabled = settingsStore.settings.value.fadePlayEnabled
         historyTracker.startLoop(elapsedClockMs())
         _state.update { it.copy(isPlaying = true) }
         if (needsLaunch) {
             _positionMs.value = startPos
             updateLyricIndex(startPos)
-            launchAudioStream(track, startPos, activeGen, activeEntryId, activeResourceId)
+            launchAudioStream(track, startPos, activeGen, activeEntryId, activeResourceId, fadeIn = fadeEnabled)
             commitSessionSnapshot(async = true)
         } else {
-            engine.resume()
+            engine.resume(fadeIn = fadeEnabled)
         }
     }
 
     override fun pause() {
-        engine.pause()
-        historyTracker.onPaused()
+        val fadeEnabled = settingsStore.settings.value.fadePlayEnabled
         _state.update { it.copy(isPlaying = false) }
+        historyTracker.onPaused()
+        engine.pause(fadeOut = fadeEnabled)
         commitSessionSnapshot(async = true)
     }
 
@@ -341,7 +360,7 @@ class DesktopPlaybackController(
         _positionMs.value = targetMs
         updateLyricIndex(targetMs)
         if (current.isPlaying) {
-            launchAudioStream(track, targetMs, activeGen, activeEntryId, activeResourceId)
+            launchAudioStream(track, targetMs, activeGen, activeEntryId, activeResourceId, fadeIn = false)
         }
         commitSessionSnapshot(async = true)
     }
@@ -390,6 +409,7 @@ class DesktopPlaybackController(
                 playOrderIndices = buildPlayOrder(prev.queue.size, prev.currentIndex, nextShuffle)
             )
         }
+        applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
         commitSessionSnapshot(async = true)
     }
 
@@ -656,7 +676,13 @@ class DesktopPlaybackController(
             resourceId = activeEntry.resourceId
         )
         lastProgressSaveElapsedMs = elapsedClockMs()
-        applyEffectiveGain(track, _state.value.volume)
+        applyEffectiveGain(
+            track = track,
+            volume = _state.value.volume,
+            queue = queue,
+            currentIndex = index,
+            shuffleEnabled = _state.value.shuffleEnabled
+        )
 
         lyricsLoadJob?.cancel()
         rubyOverlayJob?.cancel()
@@ -676,7 +702,14 @@ class DesktopPlaybackController(
             )
         }
 
-        launchAudioStream(track, startMs, activeGeneration, activeEntry.entryId, activeEntry.resourceId)
+        launchAudioStream(
+            track = track,
+            startMs = startMs,
+            activeGeneration = activeGeneration,
+            activeEntryId = activeEntry.entryId,
+            activeResourceId = activeEntry.resourceId,
+            fadeIn = settingsStore.settings.value.fadePlayEnabled
+        )
         commitSessionSnapshot(async = true)
         loadLyricsForTrack(track)
     }
@@ -842,7 +875,8 @@ class DesktopPlaybackController(
         startMs: Long,
         activeGeneration: Long,
         activeEntryId: String?,
-        activeResourceId: String?
+        activeResourceId: String?,
+        fadeIn: Boolean = false
     ) {
         val path = track.contentPath
         if (path.isNullOrBlank()) {
@@ -854,6 +888,7 @@ class DesktopPlaybackController(
         engine.playFile(
             file = file,
             startMs = startMs,
+            fadeIn = fadeIn,
             onPositionMs = { pos ->
                 if (!_state.value.isPlaying) return@playFile
                 val generationMatches = synchronized(sessionLock) { sessionGeneration == activeGeneration }
@@ -955,9 +990,25 @@ class DesktopPlaybackController(
         }
     }
 
-    private fun applyEffectiveGain(track: MediaTrack?, volume: Float) {
-        val rgLinear = DesktopAudioMath.computeReplayGainLinear(track, settingsStore.settings.value)
-        engine.setLinearGain((volume * rgLinear).coerceIn(0f, 2f))
+    private fun applyEffectiveGain(
+        track: MediaTrack?,
+        volume: Float,
+        queue: List<MediaTrack> = _state.value.queue,
+        currentIndex: Int = _state.value.currentIndex,
+        shuffleEnabled: Boolean = _state.value.shuffleEnabled
+    ) {
+        val preferAlbumInAuto = ReplayGainCalculator.shouldPreferAlbumInAuto(
+            previousAlbum = queue.getOrNull(currentIndex - 1)?.album,
+            currentAlbum = track?.album ?: queue.getOrNull(currentIndex)?.album,
+            nextAlbum = queue.getOrNull(currentIndex + 1)?.album,
+            shuffleEnabled = shuffleEnabled
+        )
+        val rgLinear = ReplayGainCalculator.computeLinearGain(
+            track = track,
+            settings = settingsStore.settings.value,
+            preferAlbumInAuto = preferAlbumInAuto
+        )
+        engine.setLinearGain((volume * rgLinear).coerceIn(0f, ReplayGainCalculator.MAX_GAIN))
     }
 
     private fun buildPlayOrder(size: Int, anchorIndex: Int, shuffled: Boolean): List<Int> {
