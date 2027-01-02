@@ -16,10 +16,12 @@ import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.model.ParsedLyrics
 import com.asahi.shiori.lyrics.parser.RedundantRubyCleaner
 import com.asahi.shiori.lyrics.ruby.RubyDictRepository
+import com.asahi.shiori.playback.AudioOutputState
 import com.asahi.shiori.playback.FilePlaybackSessionStore
 import com.asahi.shiori.playback.LOCAL_SOURCE_NODE_ID
 import com.asahi.shiori.playback.ListeningHistoryEvent
 import com.asahi.shiori.playback.ListeningHistoryTracker
+import com.asahi.shiori.playback.OutputSelection
 import com.asahi.shiori.playback.PlaybackSessionRestorer
 import com.asahi.shiori.playback.RepeatMode
 import com.asahi.shiori.playback.ReplayGainCalculator
@@ -59,7 +61,8 @@ class DesktopPlaybackController(
     private val sleepTimerManager: SleepTimerManager? = null,
     private val sessionStore: FilePlaybackSessionStore? = null,
     private val resourceRegistry: DesktopResourceRegistry? = null,
-    private val elapsedClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val elapsedClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val outputCatalog: DesktopAudioOutputCatalog = DesktopAudioOutputCatalog()
 ) : PlaybackPort, AutoCloseable {
 
     private val historyTracker = ListeningHistoryTracker()
@@ -75,6 +78,8 @@ class DesktopPlaybackController(
     private var activeStreamRequestId: Long = 0L
     private var hasActiveEngineStream: Boolean = false
     private var streamNaturallyEnded: Boolean = false
+    private var preferredOutputDeviceId: String? = null
+    private var confirmedOutputDeviceId: String? = null
     @Volatile
     private var hasUserStartedPlayback: Boolean = false
     @Volatile
@@ -93,7 +98,7 @@ class DesktopPlaybackController(
 
     private val _state = MutableStateFlow(
         SharedPlaybackState(
-            volume = settingsStore.config.value.volume.coerceIn(0f, 1f),
+            volume = settingsStore.config.value.volume.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.85f },
             isConnected = true
         )
     )
@@ -101,6 +106,17 @@ class DesktopPlaybackController(
 
     private val _positionMs = MutableStateFlow(0L)
     override val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _audioOutput = MutableStateFlow(
+        AudioOutputState(selection = OutputSelection.UNSUPPORTED)
+    )
+    override val audioOutput: StateFlow<AudioOutputState> = _audioOutput.asStateFlow()
+
+    val preferredOutputId: String?
+        get() = synchronized(sessionLock) { preferredOutputDeviceId }
+
+    val lastOutputQueryError: String?
+        get() = outputCatalog.snapshot.queryError
 
     private val _sessionRestoreResult = MutableStateFlow<SessionRestoreResult?>(null)
     val sessionRestoreResult: StateFlow<SessionRestoreResult?> = _sessionRestoreResult.asStateFlow()
@@ -114,6 +130,7 @@ class DesktopPlaybackController(
     val backendLabel: String get() = engine.backendLabel
 
     init {
+        refreshAudioOutputs()
         syncDspSettings(settingsStore.settings.value)
         applyEffectiveGain(_state.value.currentTrack, _state.value.volume)
         sleepTimerManager?.attachPlaybackHooks(
@@ -135,6 +152,23 @@ class DesktopPlaybackController(
                 updateLyricIndex(_positionMs.value)
             }
         }
+    }
+
+    /**
+     * Refreshes the enumerated desktop audio outputs without opening any audio line or altering playback.
+     * Selection capability remains [OutputSelection.UNSUPPORTED] until H007 implements verified switching.
+     */
+    fun refreshAudioOutputs(): AudioOutputState {
+        val snap = outputCatalog.refresh()
+        val confirmedActive = synchronized(sessionLock) { confirmedOutputDeviceId }
+        val next = AudioOutputState(
+            selection = OutputSelection.UNSUPPORTED,
+            devices = snap.devices,
+            activeDeviceId = confirmedActive,
+            isSwitching = false
+        )
+        _audioOutput.value = next
+        return next
     }
 
     private fun syncDspSettings(settings: com.asahi.shiori.domain.model.AppSettings) {
@@ -469,6 +503,7 @@ class DesktopPlaybackController(
     }
 
     override fun setVolume(volume: Float) {
+        if (!volume.isFinite()) return
         val clamped = volume.coerceIn(0f, 1f)
         _state.update { it.copy(volume = clamped) }
         applyEffectiveGain(_state.value.currentTrack, clamped)
