@@ -32,6 +32,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.asahi.shiori.ui.screens.LocalWorkspaceShortcutController
+import com.asahi.shiori.ui.screens.rememberSyncedTextFieldState
+import com.asahi.shiori.ui.screens.workspaceTextInputFocus
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import com.asahi.shiori.ui.theme.FlamingoTheme
 
@@ -46,7 +49,9 @@ fun FlamingoSearchBar(
     val colors = FlamingoTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val shortcutController = LocalWorkspaceShortcutController.current
     val shape = remember { FlamingoRoundedCornerShape(10.dp) }
+    val (textFieldValue, onTextFieldValueChange) = rememberSyncedTextFieldState(query, onQueryChange)
 
     Row(
         modifier = modifier
@@ -76,8 +81,8 @@ fun FlamingoSearchBar(
                 )
             }
             BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
+                value = textFieldValue,
+                onValueChange = onTextFieldValueChange,
                 singleLine = true,
                 textStyle = TextStyle(
                     fontSize = 16.sp,
@@ -91,11 +96,15 @@ fun FlamingoSearchBar(
                 keyboardActions = KeyboardActions(
                     onSearch = {
                         keyboardController?.hide()
-                        focusManager.clearFocus()
+                        if (!shortcutController.requestWorkspaceFocus()) {
+                            focusManager.clearFocus()
+                        }
                         onSearch?.invoke()
                     }
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .workspaceTextInputFocus(composing = textFieldValue.composition != null)
             )
         }
         if (query.isNotEmpty()) {

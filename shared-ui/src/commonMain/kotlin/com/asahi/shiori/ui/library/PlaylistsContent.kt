@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.asahi.shiori.domain.model.MediaPlaylist
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGridScreen
@@ -51,6 +52,10 @@ import com.asahi.shiori.ui.components.FlamingoListScreen
 import com.asahi.shiori.ui.components.ShioriCoverArt
 import com.asahi.shiori.ui.components.ShioriIcons
 import com.asahi.shiori.ui.components.hairlineBorder
+import com.asahi.shiori.ui.screens.LocalWorkspaceShortcutController
+import com.asahi.shiori.ui.screens.RegisterWorkspaceModal
+import com.asahi.shiori.ui.screens.rememberSyncedTextFieldState
+import com.asahi.shiori.ui.screens.workspaceTextInputFocus
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
 import com.asahi.shiori.ui.theme.FlamingoTheme
@@ -467,6 +472,7 @@ fun PlaylistsContent(
     }
 
     deleteTarget?.let { target ->
+        RegisterWorkspaceModal()
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             containerColor = colors.cardBackground,
@@ -536,10 +542,14 @@ private fun PlaylistNameDialog(
 ) {
     val colors = FlamingoTheme.colors
     val strings = LocalShioriStrings.current
+    val shortcutController = LocalWorkspaceShortcutController.current
+    RegisterWorkspaceModal()
     var text by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    val (fieldValue, onFieldValueChange) = rememberSyncedTextFieldState(text) { text = it }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = !shortcutController.isImeComposing),
         containerColor = colors.cardBackground,
         title = {
             Text(
@@ -550,13 +560,13 @@ private fun PlaylistNameDialog(
         },
         text = {
             OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
+                value = fieldValue,
+                onValueChange = onFieldValueChange,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
                     onDone = {
-                        if (text.isNotBlank()) onConfirm(text.trim())
+                        if (fieldValue.composition == null && text.isNotBlank()) onConfirm(text.trim())
                     }
                 ),
                 placeholder = {
@@ -565,7 +575,9 @@ private fun PlaylistNameDialog(
                         color = colors.textSecondary
                     )
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .workspaceTextInputFocus(composing = fieldValue.composition != null)
             )
         },
         confirmButton = {

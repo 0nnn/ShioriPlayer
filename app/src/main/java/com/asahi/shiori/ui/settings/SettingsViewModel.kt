@@ -41,6 +41,7 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings
+    val credentialPersistenceAvailable: StateFlow<Boolean> = settingsRepository.credentialPersistenceAvailable
     val tracks = musicRepository.tracks
     val albums = musicRepository.albums
     val artists = musicRepository.artists

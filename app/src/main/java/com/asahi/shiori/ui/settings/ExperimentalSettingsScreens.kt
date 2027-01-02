@@ -200,6 +200,7 @@ fun AutoFuriganaSettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val settings by viewModel.settings.collectAsState()
+    val credentialPersistenceAvailable by viewModel.credentialPersistenceAvailable.collectAsState()
     val count by viewModel.translationCount.collectAsState()
     FlamingoColumnScreen(
         title = stringResource(id = R.string.settings_exp_auto_furigana_title),
@@ -212,7 +213,8 @@ fun AutoFuriganaSettingsScreen(
             onTarget = viewModel::setAiTargetLanguage,
             onSave = viewModel::setAiConfig,
             onTest = viewModel::testAiConnection,
-            onClear = viewModel::clearAiTranslationCache
+            onClear = viewModel::clearAiTranslationCache,
+            credentialPersistenceAvailable = credentialPersistenceAvailable
         )
         SettingsGroupSpacer(24.dp)
     }

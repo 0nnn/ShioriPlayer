@@ -28,7 +28,8 @@ data class LyricServiceStrings(
     val cancelled: String,
     val show: String,
     val hide: String,
-    val notice: String
+    val notice: String,
+    val sessionOnlyNotice: String
 )
 
 internal val ZhCnLyricServices = LyricServiceStrings(
@@ -59,7 +60,8 @@ internal val ZhCnLyricServices = LyricServiceStrings(
     cancelled = "测试已取消",
     show = "显示密钥",
     hide = "隐藏密钥",
-    notice = "自动翻译会将待译歌词、歌名和艺人发送至所选服务。"
+    notice = "自动翻译会将待译歌词、歌名和艺人发送至所选服务。",
+    sessionOnlyNotice = "当前系统未提供安全凭据存储，API Key 仅在本次运行期间保存在内存中，重启后需重新填写。"
 )
 
 internal val ZhTwLyricServices = LyricServiceStrings(
@@ -90,7 +92,8 @@ internal val ZhTwLyricServices = LyricServiceStrings(
     cancelled = "測試已取消",
     show = "顯示金鑰",
     hide = "隱藏金鑰",
-    notice = "自動翻譯會將待翻譯歌詞、歌名和藝人傳送至所選服務。"
+    notice = "自動翻譯會將待翻譯歌詞、歌名和藝人傳送至所選服務。",
+    sessionOnlyNotice = "目前系統未提供安全憑證儲存，API Key 僅在本次執行期間保留於記憶體中，重新啟動後需再次輸入。"
 )
 
 internal val JaLyricServices = LyricServiceStrings(
@@ -121,7 +124,8 @@ internal val JaLyricServices = LyricServiceStrings(
     cancelled = "テストを中止しました",
     show = "キーを表示",
     hide = "キーを隠す",
-    notice = "自動翻訳では未翻訳の歌詞、曲名、アーティスト名を選択したサービスに送信します。"
+    notice = "自動翻訳では未翻訳の歌詞、曲名、アーティスト名を選択したサービスに送信します。",
+    sessionOnlyNotice = "安全な資格情報ストアが利用できないため、API キーはこのセッション中のみメモリに保持されます。"
 )
 
 internal val EnLyricServices = LyricServiceStrings(
@@ -152,5 +156,6 @@ internal val EnLyricServices = LyricServiceStrings(
     cancelled = "Test cancelled",
     show = "Show key",
     hide = "Hide key",
-    notice = "Auto-translation sends untranslated lyrics, track titles and artists to your provider."
+    notice = "Auto-translation sends untranslated lyrics, track titles and artists to your provider.",
+    sessionOnlyNotice = "Secure OS credential storage is unavailable. Your API key is kept in memory for this session only."
 )

@@ -1,6 +1,10 @@
 package com.asahi.shiori.desktop.data
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
 
 /**
  * Resolves OS-standard persistent config, data, and cache directories across
@@ -13,6 +17,25 @@ object DesktopAppPaths {
     val isWindows: Boolean = osNameLower.contains("win")
     val isMac: Boolean = osNameLower.contains("mac")
     val isLinux: Boolean = !isWindows && !isMac
+
+    internal fun enforceOwnerOnlyPermissions(path: Path, isDirectory: Boolean) {
+        runCatching {
+            val view = Files.getFileAttributeView(path, PosixFileAttributeView::class.java) ?: return
+            val perms = if (isDirectory) {
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE
+                )
+            } else {
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE
+                )
+            }
+            view.setPermissions(perms)
+        }
+    }
 
     val configDir: File
         get() = when {
@@ -27,7 +50,10 @@ object DesktopAppPaths {
                     ?: File(userHome, ".config").path
                 File(xdg, "shiori")
             }
-        }.also { it.mkdirs() }
+        }.also {
+            it.mkdirs()
+            enforceOwnerOnlyPermissions(it.toPath(), isDirectory = true)
+        }
 
     val cacheDir: File
         get() = when {

@@ -83,6 +83,7 @@ import com.asahi.shiori.ui.components.ShioriFormFactor
 import com.asahi.shiori.ui.components.ShioriIcons
 import com.asahi.shiori.ui.components.ShioriPlatformHost
 import com.asahi.shiori.ui.screens.ShioriWorkspaceScreen
+import com.asahi.shiori.ui.screens.WorkspaceShortcutController
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.strings.ShioriLanguage
 import com.asahi.shiori.ui.theme.FlamingoTheme
@@ -107,9 +108,18 @@ import java.net.URI
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
 
-fun main() = application {
+fun main(args: Array<String>) {
+    if ("--verify-packaged-runtime" in args) {
+        val resultFile = args.firstOrNull { it.startsWith("--verify-result-file=") }
+            ?.removePrefix("--verify-result-file=")
+            ?.takeIf { it.isNotBlank() }
+        PackagedRuntimeSelfCheck.runAndExit(resultFile)
+        return
+    }
+    application {
     val appScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
     val settingsStore = remember { DesktopSettingsStore() }
+    val shortcutController = remember { WorkspaceShortcutController() }
     val scanner = remember { DesktopAudioScanner() }
     val libraryRepo = remember {
         DesktopLibraryRepository(
@@ -174,14 +184,22 @@ fun main() = application {
             if (event.type != KeyEventType.KeyDown) return@Window false
             when (event.key) {
                 Key.F11 -> {
-                    hostWindow?.let { fullscreenController.toggleFullscreen(it, currentUseDark) }
-                    true
+                    if (shortcutController.isImeComposing || shortcutController.isModalOpen) {
+                        false
+                    } else {
+                        hostWindow?.let { fullscreenController.toggleFullscreen(it, currentUseDark) }
+                        true
+                    }
                 }
-                Key.Escape -> if (fullscreenController.isFullscreen) {
-                    hostWindow?.let { fullscreenController.toggleFullscreen(it, currentUseDark) }
-                    true
-                } else {
-                    false
+                Key.Escape -> {
+                    if (shortcutController.isImeComposing || shortcutController.isModalOpen || shortcutController.isTextInputFocused) {
+                        false
+                    } else if (fullscreenController.isFullscreen) {
+                        hostWindow?.let { fullscreenController.toggleFullscreen(it, currentUseDark) }
+                        true
+                    } else {
+                        false
+                    }
                 }
                 else -> false
             }
@@ -266,9 +284,11 @@ fun main() = application {
             rubyDictRepository = rubyDictRepository,
             aiTranslationCache = aiTranslationCache,
             aiTranslationService = aiTranslationService,
+            shortcutController = shortcutController,
             isFullscreen = fullscreenController.isFullscreen,
             onToggleFullscreen = { fullscreenController.toggleFullscreen(window, useDark) }
         )
+    }
     }
 }
 
@@ -280,12 +300,14 @@ fun ShioriDesktopApp(
     rubyDictRepository: RubyDictRepository,
     aiTranslationCache: AiTranslationCache,
     aiTranslationService: AiTranslationService,
+    shortcutController: WorkspaceShortcutController = remember { WorkspaceShortcutController() },
     isFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val persistedConfig by settingsStore.config.collectAsState()
     val appSettings by settingsStore.settings.collectAsState()
+    val credentialPersistenceAvailable by settingsStore.credentialPersistenceAvailable.collectAsState()
     val lastError by playbackController.lastError.collectAsState()
     val language = remember(persistedConfig.appLanguage) {
         ShioriLanguage.fromStored(persistedConfig.appLanguage)
@@ -351,6 +373,7 @@ fun ShioriDesktopApp(
                     language = language,
                     errorBanner = lastError,
                     showVolumeSlider = true,
+                    shortcutController = shortcutController,
                     emptyState = {
                         DesktopEmptyLibraryCard(onAddFolder = pickFolderAction)
                     },
@@ -364,6 +387,7 @@ fun ShioriDesktopApp(
                             dictionary = rubyDictRepository,
                             translations = aiTranslationCache,
                             service = aiTranslationService,
+                            credentialPersistenceAvailable = credentialPersistenceAvailable,
                             clearTranslationSession = playbackController::clearAutoTranslationSession,
                             onSelectLanguage = { lang ->
                                 scope.launch { settingsStore.updateConfig { it.copy(appLanguage = lang.tag) } }
@@ -423,6 +447,7 @@ private fun DesktopSettingsPane(
     dictionary: RubyDictRepository,
     translations: AiTranslationCache,
     service: AiTranslationService,
+    credentialPersistenceAvailable: Boolean,
     clearTranslationSession: () -> Unit,
     onSelectLanguage: (ShioriLanguage) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -475,7 +500,8 @@ private fun DesktopSettingsPane(
                                     kotlinx.coroutines.withContext(Dispatchers.IO) { translations.clearAll() }
                                     clearTranslationSession()
                                 }
-                            }
+                            },
+                            credentialPersistenceAvailable = credentialPersistenceAvailable
                         )
                     }
                     SettingsPage.LYRICS -> {

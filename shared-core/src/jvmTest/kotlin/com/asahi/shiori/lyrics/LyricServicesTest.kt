@@ -98,4 +98,102 @@ class LyricServicesTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun secretsAreRedactedInModelsErrorDetailsAndRedirects() = runBlocking {
+        val secret = "sk-super-secret-token-987654"
+        val encodedSecret = java.net.URLEncoder.encode(secret, "UTF-8")
+        val cfg = AiApiConfig("https://example.invalid/v1", secret, "gpt-4o-mini")
+        assertFalse(cfg.toString().contains(secret))
+        assertTrue(cfg.toString().contains("<redacted>"))
+
+        val appSettings = com.asahi.shiori.domain.model.AppSettings(aiApiKey = secret)
+        assertFalse(appSettings.toString().contains(secret))
+        assertTrue(appSettings.toString().contains("<redacted>"))
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val redirectReceivedAuth = java.util.concurrent.atomic.AtomicBoolean(false)
+        val service = AiTranslationService()
+        val sampleLyrics = com.asahi.shiori.lyrics.model.ParsedLyrics.fromLines(
+            listOf(
+                com.asahi.shiori.lyrics.model.LyricLine(
+                    startMs = 1_000L,
+                    endMs = 4_000L,
+                    plainText = "夜明けの空を見上げて"
+                )
+            )
+        )
+
+        fun respondChat(path: String, code: Int, body: String) {
+            server.createContext("/$path/v1/chat/completions") { exchange ->
+                exchange.use {
+                    val bytes = body.toByteArray()
+                    it.sendResponseHeaders(code, bytes.size.toLong())
+                    it.responseBody.write(bytes)
+                }
+            }
+        }
+
+        respondChat("e400", 400, """{"error":{"message":"bad key $secret Bearer $secret sk-othersecret123456"}}""")
+        respondChat("e401", 401, """{"error":{"message":"rejected $encodedSecret"}}""")
+        respondChat("e500", 500, """{"error":{"message":"upstream https://u:$secret@host/path failed"}}""")
+        server.createContext("/redirect/v1/chat/completions") { exchange ->
+            exchange.use {
+                it.responseHeaders.add("Location", "http://127.0.0.1:${server.address.port}/redirected-target")
+                it.sendResponseHeaders(302, -1)
+            }
+        }
+        server.createContext("/redirect/v1/models") { exchange ->
+            exchange.use {
+                it.responseHeaders.add("Location", "http://127.0.0.1:${server.address.port}/redirected-target")
+                it.sendResponseHeaders(302, -1)
+            }
+        }
+        server.createContext("/redirected-target") { exchange ->
+            exchange.use {
+                if (it.requestHeaders.getFirst("Authorization") != null) {
+                    redirectReceivedAuth.set(true)
+                }
+                val bytes = """{"data":[{"id":"should-not-follow"}]}""".toByteArray()
+                it.sendResponseHeaders(200, bytes.size.toLong())
+                it.responseBody.write(bytes)
+            }
+        }
+        server.start()
+        try {
+            for (path in listOf("e400", "e401", "e500")) {
+                val res = service.translateParsedLyrics(
+                    parsedLyrics = sampleLyrics,
+                    trackTitle = "T",
+                    trackArtist = "A",
+                    config = AiApiConfig("http://127.0.0.1:${server.address.port}/$path/v1", secret, "m"),
+                    targetLanguage = AiTargetLanguage.ZH_CN
+                )
+                assertTrue(res is AiParsedTranslateResult.Failure)
+                val failure = res as AiParsedTranslateResult.Failure
+                assertFalse("Secret leaked in detail for $path: ${failure.detail}", failure.detail.orEmpty().contains(secret))
+                assertFalse("Encoded secret leaked in detail for $path: ${failure.detail}", failure.detail.orEmpty().contains(encodedSecret))
+                assertFalse("Secret leaked in toString for $path: $failure", failure.toString().contains(secret))
+                assertFalse("Other sk token leaked in detail for $path: ${failure.detail}", failure.detail.orEmpty().contains("sk-othersecret123456"))
+            }
+
+            val connRedirect = service.testConnection(
+                AiApiConfig("http://127.0.0.1:${server.address.port}/redirect/v1", secret, "m")
+            )
+            assertEquals(AiConnectionTestResult.Failure(AiErrorCode.HTTP_ERROR, httpCode = 302), connRedirect)
+
+            val chatRedirect = service.translateParsedLyrics(
+                parsedLyrics = sampleLyrics,
+                trackTitle = "T",
+                trackArtist = "A",
+                config = AiApiConfig("http://127.0.0.1:${server.address.port}/redirect/v1", secret, "m"),
+                targetLanguage = AiTargetLanguage.ZH_CN
+            )
+            assertTrue(chatRedirect is AiParsedTranslateResult.Failure)
+            assertEquals(302, (chatRedirect as AiParsedTranslateResult.Failure).httpCode)
+            assertFalse("Authorization header must never follow HTTP redirects", redirectReceivedAuth.get())
+        } finally {
+            server.stop(0)
+        }
+    }
 }

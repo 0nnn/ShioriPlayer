@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,17 +43,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -131,9 +132,11 @@ fun ShioriWorkspaceScreen(
     showVolumeSlider: Boolean = true,
     emptyState: @Composable () -> Unit = {},
     settingsContent: @Composable () -> Unit = {},
+    shortcutController: WorkspaceShortcutController = remember { WorkspaceShortcutController() },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val settings by settingsPort.settings.collectAsState()
     val tracks by libraryPort.tracks.collectAsState()
     val albums by libraryPort.albums.collectAsState()
@@ -154,9 +157,19 @@ fun ShioriWorkspaceScreen(
     var recommendationSeed by remember { mutableIntStateOf(1) }
     var nowPlayingExpanded by remember { mutableStateOf(false) }
     val workspaceFocus = remember { FocusRequester() }
+    var hasSubtreeFocus by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        runCatching { workspaceFocus.requestFocus() }
+    DisposableEffect(shortcutController, workspaceFocus) {
+        shortcutController.bindWorkspaceFocus(workspaceFocus)
+        onDispose {
+            shortcutController.bindWorkspaceFocus(null)
+        }
+    }
+
+    LaunchedEffect(hasSubtreeFocus, shortcutController.isModalOpen) {
+        if (!hasSubtreeFocus && !shortcutController.isModalOpen) {
+            shortcutController.requestWorkspaceFocus()
+        }
     }
 
     val sortedSongs = remember(tracks, settings.songSortOrder, settings.sortDescending) {
@@ -194,7 +207,8 @@ fun ShioriWorkspaceScreen(
         val bottomBarInset = if (playbackState.currentTrack != null) 112.dp else 24.dp
         CompositionLocalProvider(
             LocalShioriStrings provides strings,
-            LocalBottomBarInset provides bottomBarInset
+            LocalBottomBarInset provides bottomBarInset,
+            LocalWorkspaceShortcutController provides shortcutController
         ) {
             BoxWithConstraints(modifier = modifier.fillMaxSize()) {
                 val rootMetrics = remember(maxWidth, maxHeight) {
@@ -206,94 +220,89 @@ fun ShioriWorkspaceScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Black)
+                            .onFocusChanged { hasSubtreeFocus = it.hasFocus }
                             .focusRequester(workspaceFocus)
                             .focusable()
                             .onKeyEvent { event ->
-                                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                                when (event.key) {
-                                    Key.F11 -> if (platformHost.supportsFullscreenToggle) {
+                                val action = resolveWorkspaceKeyAction(
+                                    key = event.key,
+                                    type = event.type,
+                                    isCtrlPressed = event.isCtrlPressed,
+                                    isAltPressed = event.isAltPressed,
+                                    isMetaPressed = event.isMetaPressed,
+                                    isTextInputFocused = shortcutController.isTextInputFocused,
+                                    isImeComposing = shortcutController.isImeComposing,
+                                    isModalOpen = shortcutController.isModalOpen,
+                                    supportsFullscreenToggle = platformHost.supportsFullscreenToggle,
+                                    isFullscreen = platformHost.isFullscreen,
+                                    nowPlayingExpanded = nowPlayingExpanded,
+                                    hasActiveDetail = selectedAlbum != null || selectedArtist != null || selectedPlaylistId != null,
+                                    hasCurrentTrack = playbackState.currentTrack != null
+                                )
+                                when (action) {
+                                    WorkspaceKeyAction.NONE -> false
+                                    WorkspaceKeyAction.TOGGLE_FULLSCREEN -> {
                                         platformHost.onToggleFullscreen()
                                         true
-                                    } else {
-                                        false
                                     }
-
-                                    Key.Escape -> when {
-                                        platformHost.isFullscreen && platformHost.supportsFullscreenToggle -> {
-                                            platformHost.onToggleFullscreen()
-                                            true
-                                        }
-                                        nowPlayingExpanded -> {
-                                            nowPlayingExpanded = false
-                                            true
-                                        }
-                                        selectedAlbum != null -> {
-                                            selectedAlbum = null
-                                            true
-                                        }
-                                        selectedArtist != null -> {
-                                            selectedArtist = null
-                                            true
-                                        }
-                                        selectedPlaylistId != null -> {
-                                            selectedPlaylistId = null
-                                            true
-                                        }
-                                        else -> false
+                                    WorkspaceKeyAction.EXIT_FULLSCREEN -> {
+                                        platformHost.onToggleFullscreen()
+                                        true
                                     }
-
-                                    Key.Spacebar -> if (playbackState.currentTrack != null) {
+                                    WorkspaceKeyAction.BLUR_TEXT_INPUT -> {
+                                        if (!shortcutController.requestWorkspaceFocus()) {
+                                            focusManager.clearFocus()
+                                        }
+                                        true
+                                    }
+                                    WorkspaceKeyAction.COLLAPSE_NOW_PLAYING -> {
+                                        nowPlayingExpanded = false
+                                        true
+                                    }
+                                    WorkspaceKeyAction.POP_DETAIL_OR_SUBPAGE -> {
+                                        when {
+                                            selectedAlbum != null -> selectedAlbum = null
+                                            selectedArtist != null -> selectedArtist = null
+                                            selectedPlaylistId != null -> selectedPlaylistId = null
+                                        }
+                                        true
+                                    }
+                                    WorkspaceKeyAction.TOGGLE_PLAY_PAUSE -> {
                                         playbackPort.togglePlayPause()
                                         true
-                                    } else {
-                                        false
                                     }
-
-                                    Key.DirectionLeft -> if (playbackState.currentTrack != null) {
-                                        if (event.isCtrlPressed || event.isAltPressed) {
-                                            playbackPort.seekToPrevious()
-                                        } else {
-                                            val curPos = playbackPort.positionMs.value
-                                            playbackPort.seekTo((curPos - 5_000L).coerceAtLeast(0L))
-                                        }
+                                    WorkspaceKeyAction.SEEK_BACKWARD_5S -> {
+                                        val curPos = playbackPort.positionMs.value
+                                        playbackPort.seekTo((curPos - 5_000L).coerceAtLeast(0L))
                                         true
-                                    } else {
-                                        false
                                     }
-
-                                    Key.DirectionRight -> if (playbackState.currentTrack != null) {
-                                        if (event.isCtrlPressed || event.isAltPressed) {
-                                            playbackPort.seekToNext()
-                                        } else {
-                                            val curPos = playbackPort.positionMs.value
-                                            playbackPort.seekTo(
-                                                (curPos + 5_000L).coerceAtMost(playbackState.durationMs.coerceAtLeast(0L))
-                                            )
-                                        }
+                                    WorkspaceKeyAction.SEEK_FORWARD_5S -> {
+                                        val curPos = playbackPort.positionMs.value
+                                        playbackPort.seekTo(
+                                            (curPos + 5_000L).coerceAtMost(playbackState.durationMs.coerceAtLeast(0L))
+                                        )
                                         true
-                                    } else {
-                                        false
                                     }
-
-                                    Key.L -> if (playbackState.currentTrack != null) {
+                                    WorkspaceKeyAction.SEEK_PREVIOUS_TRACK -> {
+                                        playbackPort.seekToPrevious()
+                                        true
+                                    }
+                                    WorkspaceKeyAction.SEEK_NEXT_TRACK -> {
+                                        playbackPort.seekToNext()
+                                        true
+                                    }
+                                    WorkspaceKeyAction.TOGGLE_NOW_PLAYING_EXPANDED -> {
                                         nowPlayingExpanded = !nowPlayingExpanded
                                         true
-                                    } else {
-                                        false
                                     }
-
-                                    Key.F -> if (event.isCtrlPressed || event.isMetaPressed) {
+                                    WorkspaceKeyAction.OPEN_ALL_SONGS_SEARCH -> {
                                         nowPlayingExpanded = false
                                         selectedAlbum = null
                                         selectedArtist = null
                                         selectedPlaylistId = null
                                         selectedDestination = ShioriNavDestination.ALL_SONGS
                                         true
-                                    } else {
-                                        false
                                     }
-
-                                    else -> false
                                 }
                             }
                     ) {

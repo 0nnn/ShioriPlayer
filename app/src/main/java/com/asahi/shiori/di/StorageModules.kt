@@ -6,12 +6,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import com.asahi.shiori.data.datastore.AndroidKeystoreCredentialStore
 import com.asahi.shiori.data.local.ShioriDatabase
 import com.asahi.shiori.data.local.dao.FavoriteDao
 import com.asahi.shiori.data.local.dao.HistoryDao
 import com.asahi.shiori.data.local.dao.PlaylistDao
 import com.asahi.shiori.data.local.dao.QueueDao
 import com.asahi.shiori.data.local.dao.TrackDao
+import com.asahi.shiori.domain.port.CredentialStore
 import com.asahi.shiori.lyrics.ai.AiTranslationCache
 import com.asahi.shiori.lyrics.ai.AiTranslationService
 import com.asahi.shiori.lyrics.ruby.RubyDictClient
@@ -42,6 +44,12 @@ object DataStoreModule {
     fun providePreferencesDataStore(
         @ApplicationContext context: Context
     ): DataStore<Preferences> = context.flamingoSettingsDataStore
+
+    @Provides
+    @Singleton
+    fun provideCredentialStore(
+        @ApplicationContext context: Context
+    ): CredentialStore = AndroidKeystoreCredentialStore(context)
 }
 
 @Module

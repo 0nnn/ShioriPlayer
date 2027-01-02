@@ -12,6 +12,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.asahi.shiori.domain.model.AiTargetLanguage
 import com.asahi.shiori.domain.model.AppSettings
 import com.asahi.shiori.lyrics.ai.AiApiConfig
@@ -20,6 +22,10 @@ import com.asahi.shiori.lyrics.ruby.DEFAULT_RUBY_DICT_REPO_URL
 import com.asahi.shiori.ui.components.FlamingoDivider
 import com.asahi.shiori.ui.components.FlamingoGroupedCard
 import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.screens.LocalWorkspaceShortcutController
+import com.asahi.shiori.ui.screens.RegisterWorkspaceModal
+import com.asahi.shiori.ui.screens.rememberSyncedTextFieldState
+import com.asahi.shiori.ui.screens.workspaceTextInputFocus
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoTheme
 import kotlinx.coroutines.Job
@@ -73,7 +79,8 @@ fun TranslationSettingsContent(
     onTarget: (AiTargetLanguage) -> Unit,
     onSave: (AiApiConfig) -> Unit,
     onTest: suspend (AiApiConfig) -> AiConnectionTestResult,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    credentialPersistenceAvailable: Boolean = true
 ) {
     val s = LocalShioriStrings.current.lyricServices
     var editing by remember { mutableStateOf(false) }
@@ -92,7 +99,12 @@ fun TranslationSettingsContent(
             enabled = count > 0, onClick = onClear)
     }
     if (editing) {
-        ProviderDialog(settings, onTest, onDismiss = { editing = false }) {
+        ProviderDialog(
+            settings = settings,
+            credentialPersistenceAvailable = credentialPersistenceAvailable,
+            onTest = onTest,
+            onDismiss = { editing = false }
+        ) {
             onSave(it)
             editing = false
         }
@@ -102,6 +114,7 @@ fun TranslationSettingsContent(
 @Composable
 private fun ProviderDialog(
     settings: AppSettings,
+    credentialPersistenceAvailable: Boolean,
     onTest: suspend (AiApiConfig) -> AiConnectionTestResult,
     onDismiss: () -> Unit,
     onSave: (AiApiConfig) -> Unit
@@ -129,6 +142,13 @@ private fun ProviderDialog(
     ConfigDialog(s.provider, onDismiss, { onSave(config()) }) {
         ServiceField(s.baseUrl, url, KeyboardType.Uri) { invalidate(); url = it }
         ServiceField(s.apiKey, key, KeyboardType.Password) { invalidate(); key = it }
+        if (!credentialPersistenceAvailable) {
+            Text(
+                text = s.sessionOnlyNotice,
+                fontSize = 12.5.sp,
+                color = FlamingoTheme.colors.textSecondary
+            )
+        }
         ServiceField(s.model, model, KeyboardType.Text) { model = it }
         SettingsNavigationRow(
             title = if (job != null) strings.actionCancel else s.test,
@@ -176,8 +196,11 @@ private fun ConfigDialog(
 ) {
     val s = LocalShioriStrings.current
     val colors = FlamingoTheme.colors
+    val shortcutController = LocalWorkspaceShortcutController.current
+    RegisterWorkspaceModal()
     AlertDialog(
         onDismissRequest = dismiss,
+        properties = DialogProperties(dismissOnBackPress = !shortcutController.isImeComposing),
         containerColor = colors.cardBackground,
         title = { Text(title, color = colors.onBackground) },
         text = {
@@ -195,8 +218,9 @@ private fun ServiceField(label: String, value: String, type: KeyboardType, onCha
     val s = LocalShioriStrings.current.lyricServices
     val secret = type == KeyboardType.Password
     var visible by remember { mutableStateOf(false) }
+    val (textFieldValue, onTextFieldValueChange) = rememberSyncedTextFieldState(value, onChange)
     OutlinedTextField(
-        value = value, onValueChange = onChange, singleLine = true,
+        value = textFieldValue, onValueChange = onTextFieldValueChange, singleLine = true,
         label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = type),
         visualTransformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None,
@@ -212,6 +236,9 @@ private fun ServiceField(label: String, value: String, type: KeyboardType, onCha
             focusedLabelColor = colors.primary, unfocusedLabelColor = colors.textSecondary,
             cursorColor = colors.primary
         ),
-        shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .workspaceTextInputFocus(composing = textFieldValue.composition != null)
     )
 }

@@ -26,7 +26,10 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 
 data class AiTranslationRequestItem(
     val id: Int,
@@ -61,7 +64,9 @@ sealed interface AiParsedTranslateResult {
  * - Deduplicates repeated lyric lines and uses compact `id|text` -> `{"id":"tran"}` payloads
  *   to cut prompt/output tokens and keep chorus translations consistent.
  */
-class AiTranslationService {
+class AiTranslationService(
+    private val sslSocketFactory: SSLSocketFactory? = null
+) {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -131,6 +136,9 @@ class AiTranslationService {
             ?: return@withContext AiConnectionTestResult.Failure(AiErrorCode.INVALID_BASE_URL)
         val connection = try {
             (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                if (this is HttpsURLConnection && sslSocketFactory != null) {
+                    this.sslSocketFactory = sslSocketFactory
+                }
                 requestMethod = "GET"
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
@@ -263,15 +271,29 @@ class AiTranslationService {
                 try {
                     postChatCompletion(endpoint, apiKey, model, systemPrompt, userPayload, includeJsonResponseFormat = false)
                 } catch (retryEx: ApiHttpException) {
-                    return InternalCallResult.Failure(AiErrorCode.HTTP_ERROR, retryEx.detail, retryEx.httpCode)
+                    return InternalCallResult.Failure(
+                        AiErrorCode.HTTP_ERROR,
+                        sanitizeDiagnosticText(retryEx.detail, apiKey),
+                        retryEx.httpCode
+                    )
                 } catch (retryEx: Exception) {
-                    return InternalCallResult.Failure(AiErrorCode.REQUEST_FAILED, retryEx.message)
+                    return InternalCallResult.Failure(
+                        AiErrorCode.REQUEST_FAILED,
+                        sanitizeDiagnosticText(retryEx.message, apiKey)
+                    )
                 }
             } else {
-                return InternalCallResult.Failure(AiErrorCode.HTTP_ERROR, e.detail, e.httpCode)
+                return InternalCallResult.Failure(
+                    AiErrorCode.HTTP_ERROR,
+                    sanitizeDiagnosticText(e.detail, apiKey),
+                    e.httpCode
+                )
             }
         } catch (e: Exception) {
-            return InternalCallResult.Failure(AiErrorCode.REQUEST_FAILED, e.message)
+            return InternalCallResult.Failure(
+                AiErrorCode.REQUEST_FAILED,
+                sanitizeDiagnosticText(e.message, apiKey)
+            )
         }
 
         val assistantText = extractAssistantContent(rawResponse)
@@ -311,7 +333,11 @@ class AiTranslationService {
         }.toString()
 
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            if (this is HttpsURLConnection && sslSocketFactory != null) {
+                this.sslSocketFactory = sslSocketFactory
+            }
             requestMethod = "POST"
+            instanceFollowRedirects = false
             doOutput = true
             connectTimeout = 20_000
             readTimeout = 90_000
@@ -327,7 +353,7 @@ class AiTranslationService {
             val code = conn.responseCode
             val body = readResponseBody(conn, code)
             if (code !in 200..299) {
-                throw ApiHttpException(code, extractApiErrorMessage(body))
+                throw ApiHttpException(code, sanitizeDiagnosticText(extractApiErrorMessage(body), apiKey))
             }
             body
         } finally {
@@ -694,6 +720,27 @@ Natural idiomatic {target}, preserve poetic mood and rhythm, no translationese, 
             val end = text.lastIndexOf('}')
             if (start < 0 || end <= start) return null
             return text.substring(start, end + 1)
+        }
+
+        private val BEARER_TOKEN_REGEX = Regex("(?i)Bearer\\s+\\S+")
+        private val SK_TOKEN_REGEX = Regex("sk-[A-Za-z0-9_-]{6,}")
+        private val URL_USERINFO_REGEX = Regex("://[^/@\\s]+@")
+
+        internal fun sanitizeDiagnosticText(raw: String?, secret: String): String? {
+            if (raw.isNullOrBlank()) return null
+            var sanitized = raw
+            val trimmedSecret = secret.trim()
+            if (trimmedSecret.isNotEmpty()) {
+                sanitized = sanitized.replace(trimmedSecret, "[REDACTED]")
+                val encoded = runCatching { URLEncoder.encode(trimmedSecret, "UTF-8") }.getOrNull()
+                if (!encoded.isNullOrEmpty() && encoded != trimmedSecret) {
+                    sanitized = sanitized.replace(encoded, "[REDACTED]")
+                }
+            }
+            sanitized = BEARER_TOKEN_REGEX.replace(sanitized, "Bearer [REDACTED]")
+            sanitized = SK_TOKEN_REGEX.replace(sanitized, "[REDACTED]")
+            sanitized = URL_USERINFO_REGEX.replace(sanitized, "://[REDACTED]@")
+            return sanitized.take(180)
         }
     }
 }

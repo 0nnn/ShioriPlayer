@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.asahi.shiori.ui.components.ShioriIcons
+import com.asahi.shiori.ui.screens.rememberSyncedTextFieldState
+import com.asahi.shiori.ui.screens.workspaceTextInputFocus
 import com.asahi.shiori.ui.strings.LocalShioriStrings
 import com.asahi.shiori.ui.strings.ShioriStrings
 import com.asahi.shiori.ui.theme.FlamingoRoundedCornerShape
@@ -545,7 +547,8 @@ private fun SidebarFilterField(
         )
         Spacer(modifier = Modifier.width(6.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) {
+            val (fieldValue, onFieldValueChange) = rememberSyncedTextFieldState(query, onQueryChange)
+            if (fieldValue.text.isEmpty()) {
                 Text(
                     text = placeholder,
                     fontSize = 13.sp,
@@ -554,15 +557,17 @@ private fun SidebarFilterField(
                 )
             }
             BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
+                value = fieldValue,
+                onValueChange = onFieldValueChange,
                 singleLine = true,
                 textStyle = TextStyle(
                     fontSize = 13.sp,
                     color = colors.onBackground
                 ),
                 cursorBrush = SolidColor(colors.primary),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .workspaceTextInputFocus(composing = fieldValue.composition != null)
             )
         }
         if (query.isNotEmpty()) {

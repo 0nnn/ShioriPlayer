@@ -48,11 +48,15 @@ compose.desktop {
             description = "Shiori Music Player (Desktop)"
             vendor = "Asahi"
 
-            // Explicitly bundle java.xml for TTML DOM parsing inside jlink runtime images
+            // Bundle XML, JNDI/DNS, charsets, and EC TLS modules inside stripped jlink runtime images
             modules(
                 "java.desktop",
                 "java.logging",
+                "java.naming",
                 "java.xml",
+                "jdk.charsets",
+                "jdk.crypto.ec",
+                "jdk.naming.dns",
                 "jdk.unsupported"
             )
 
@@ -67,6 +71,105 @@ compose.desktop {
                 debMaintainer = "0nnn"
                 iconFile.set(project.file("src/desktopMain/resources/icons/shiori_icon.png"))
             }
+        }
+    }
+}
+
+val packagedAppBaseDir = layout.buildDirectory.dir("compose/binaries/main/app")
+
+tasks.register("verifyPackagedDistributable") {
+    group = "verification"
+    description = "Runs headless TLS/DNS/XML self-checks inside the packaged jlink distributable runtime."
+    dependsOn("createDistributable")
+    doLast {
+        val baseDir = packagedAppBaseDir.get().asFile
+        check(baseDir.isDirectory) { "Distributable output directory not found: $baseDir" }
+
+        val resultFile = layout.buildDirectory.file("tmp/verify-packaged-runtime.txt").get().asFile
+        resultFile.parentFile?.mkdirs()
+        if (resultFile.exists()) resultFile.delete()
+
+        val javaBin = baseDir.walkTopDown().firstOrNull { file ->
+            val rel = file.relativeTo(baseDir).invariantSeparatorsPath
+            val inRuntime = rel.startsWith("runtime/") || rel.contains("/runtime/")
+            file.isFile &&
+                (file.name == "java" || file.name == "java.exe") &&
+                file.parentFile?.name == "bin" &&
+                inRuntime
+        }
+
+        val nativeLauncher = baseDir.walkTopDown().firstOrNull { file ->
+            if (!file.isFile) return@firstOrNull false
+            val rel = file.relativeTo(baseDir).invariantSeparatorsPath
+            val inRuntime = rel.startsWith("runtime/") || rel.contains("/runtime/")
+            if (inRuntime) return@firstOrNull false
+            val isWindowsExe = file.name.equals("Shiori.exe", ignoreCase = true)
+            val isLinuxLauncher = (file.name == "shiori-player" || file.name == "Shiori") &&
+                file.parentFile?.name == "bin" &&
+                file.canExecute()
+            isWindowsExe || isLinuxLauncher
+        }
+
+        val command = when {
+            nativeLauncher != null -> listOf(
+                nativeLauncher.absolutePath,
+                "--verify-packaged-runtime",
+                "--verify-result-file=${resultFile.absolutePath}"
+            )
+            javaBin != null -> {
+                val appDir = baseDir.walkTopDown().firstOrNull { dir ->
+                    dir.isDirectory &&
+                        dir.name == "app" &&
+                        dir.listFiles()?.any { it.isFile && it.extension == "jar" } == true
+                } ?: error("Packaged app JAR directory not found under $baseDir")
+                listOf(
+                    javaBin.absolutePath,
+                    "-Djava.awt.headless=true",
+                    "-cp",
+                    appDir.absolutePath + java.io.File.separator + "*",
+                    "com.asahi.shiori.desktop.MainKt",
+                    "--verify-packaged-runtime",
+                    "--verify-result-file=${resultFile.absolutePath}"
+                )
+            }
+            else -> error("Neither native launcher nor runtime/bin/java found under $baseDir")
+        }
+
+        logger.lifecycle("Verifying packaged runtime via: ${command.first()}")
+        val process = ProcessBuilder(command)
+            .redirectErrorStream(true)
+            .start()
+        val output = StringBuilder()
+        val readerThread = Thread {
+            runCatching {
+                process.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
+                    output.appendLine(line)
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        val finished = process.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            error("Packaged runtime verification timed out after 120s")
+        }
+        readerThread.join(2_000L)
+        val exitCode = process.exitValue()
+        val combinedOutput = output.toString().trim()
+        val fileOutput = if (resultFile.isFile) resultFile.readText(Charsets.UTF_8).trim() else ""
+        if (combinedOutput.isNotBlank()) logger.lifecycle(combinedOutput)
+        if (fileOutput.isNotBlank() && fileOutput != combinedOutput) logger.lifecycle(fileOutput)
+
+        check(exitCode == 0) {
+            "Packaged runtime verification failed with exit code $exitCode:\n$combinedOutput\n$fileOutput"
+        }
+        check(
+            fileOutput.contains("SHIORI_PACKAGED_RUNTIME_OK") ||
+                combinedOutput.contains("SHIORI_PACKAGED_RUNTIME_OK")
+        ) {
+            "Packaged runtime verification did not emit SHIORI_PACKAGED_RUNTIME_OK:\n$combinedOutput\n$fileOutput"
         }
     }
 }

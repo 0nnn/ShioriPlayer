@@ -30,6 +30,9 @@ class SettingsRepository @Inject constructor(
 ) {
     private val _isLoaded = MutableStateFlow(false)
     val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+    val credentialPersistenceAvailable: StateFlow<Boolean> = dataStore.credentialPersistenceAvailable
+    val isCredentialPersistenceAvailable: Boolean
+        get() = dataStore.isCredentialPersistenceAvailable
 
     val settings: StateFlow<AppSettings> = dataStore.settings
         .onEach { _isLoaded.value = true }

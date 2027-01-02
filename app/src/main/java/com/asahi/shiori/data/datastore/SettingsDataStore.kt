@@ -18,9 +18,18 @@ import com.asahi.shiori.domain.model.PlaybackSessionSnapshot
 import com.asahi.shiori.domain.model.ReplayGainMode
 import com.asahi.shiori.domain.model.SongSortOrder
 import com.asahi.shiori.domain.model.ThemeMode
+import com.asahi.shiori.domain.port.CredentialSaveOutcome
+import com.asahi.shiori.domain.port.CredentialStore
+import com.asahi.shiori.domain.port.InMemorySessionCredentialStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -30,8 +39,23 @@ import javax.inject.Singleton
 
 @Singleton
 class SettingsDataStore @Inject constructor(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    private val credentialStore: CredentialStore
 ) {
+    constructor(dataStore: DataStore<Preferences>) : this(
+        dataStore = dataStore,
+        credentialStore = InMemorySessionCredentialStore()
+    )
+
+    private val migrationMutex = Mutex()
+    private val secretStateVersion = MutableStateFlow(0)
+    private var unmigratedLegacyDiskKey: String? = null
+
+    private val _credentialPersistenceAvailable = MutableStateFlow(credentialStore.isPersistentAvailable)
+    val credentialPersistenceAvailable: StateFlow<Boolean> = _credentialPersistenceAvailable.asStateFlow()
+    val isCredentialPersistenceAvailable: Boolean
+        get() = _credentialPersistenceAvailable.value
+
     private object Keys {
         // UI & Theme
         val THEME_MODE = stringPreferencesKey("ui_theme_mode")
@@ -143,8 +167,31 @@ class SettingsDataStore @Inject constructor(
         if (e is IOException) emit(emptyPreferences()) else throw e
     }
 
-    val settings: Flow<AppSettings> = safeData.map { p ->
+    val settings: Flow<AppSettings> = combine(safeData, secretStateVersion) { p, _ ->
         val d = AppSettings()
+        val legacyKey = p[Keys.AI_API_KEY].orEmpty()
+        val effectiveApiKey = if (legacyKey.isNotBlank()) {
+            migrationMutex.withLock {
+                if (unmigratedLegacyDiskKey == legacyKey) {
+                    return@withLock legacyKey
+                }
+                val outcome = credentialStore.writeSecretVerified(CredentialStore.KEY_AI_API_KEY, legacyKey)
+                _credentialPersistenceAvailable.value = credentialStore.isPersistentAvailable
+                if (outcome == CredentialSaveOutcome.PERSISTED_VERIFIED) {
+                    unmigratedLegacyDiskKey = null
+                    dataStore.edit { prefs ->
+                        if (prefs[Keys.AI_API_KEY] == legacyKey) {
+                            prefs.remove(Keys.AI_API_KEY)
+                        }
+                    }
+                } else {
+                    unmigratedLegacyDiskKey = legacyKey
+                }
+                legacyKey
+            }
+        } else {
+            runCatching { credentialStore.readSecret(CredentialStore.KEY_AI_API_KEY) }.getOrNull().orEmpty()
+        }
         AppSettings(
             themeMode = ThemeMode.fromStored(p[Keys.THEME_MODE]),
             screenCornerSet = p[Keys.SCREEN_CORNER_SET] ?: d.screenCornerSet,
@@ -220,7 +267,7 @@ class SettingsDataStore @Inject constructor(
             landscapeImmersiveStatusInfoEnabled = p[Keys.LANDSCAPE_IMMERSIVE_STATUS_INFO] ?: d.landscapeImmersiveStatusInfoEnabled,
             aiAutoTranslateEnabled = p[Keys.AI_AUTO_TRANSLATE_ENABLED] ?: d.aiAutoTranslateEnabled,
             aiApiBaseUrl = p[Keys.AI_API_BASE_URL] ?: d.aiApiBaseUrl,
-            aiApiKey = p[Keys.AI_API_KEY] ?: d.aiApiKey,
+            aiApiKey = effectiveApiKey,
             aiModel = p[Keys.AI_MODEL] ?: d.aiModel,
             aiTargetLanguage = AiTargetLanguage.fromStored(p[Keys.AI_TARGET_LANGUAGE])
         )
@@ -375,10 +422,16 @@ class SettingsDataStore @Inject constructor(
     suspend fun setLandscapeImmersiveStatusInfoEnabled(v: Boolean) { dataStore.edit { it[Keys.LANDSCAPE_IMMERSIVE_STATUS_INFO] = v } }
     suspend fun setAiAutoTranslateEnabled(v: Boolean) { dataStore.edit { it[Keys.AI_AUTO_TRANSLATE_ENABLED] = v } }
     suspend fun setAiConfig(config: AiApiConfig) {
-        dataStore.edit {
-            it[Keys.AI_API_BASE_URL] = config.baseUrl
-            it[Keys.AI_API_KEY] = config.apiKey
-            it[Keys.AI_MODEL] = config.model
+        migrationMutex.withLock {
+            credentialStore.writeSecretVerified(CredentialStore.KEY_AI_API_KEY, config.apiKey)
+            _credentialPersistenceAvailable.value = credentialStore.isPersistentAvailable
+            unmigratedLegacyDiskKey = null
+            dataStore.edit {
+                it[Keys.AI_API_BASE_URL] = config.baseUrl
+                it[Keys.AI_MODEL] = config.model
+                it.remove(Keys.AI_API_KEY)
+            }
+            secretStateVersion.value += 1
         }
     }
     suspend fun setAiTargetLanguage(lang: AiTargetLanguage) { dataStore.edit { it[Keys.AI_TARGET_LANGUAGE] = lang.name } }

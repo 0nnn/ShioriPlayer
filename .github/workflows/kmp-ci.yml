@@ -80,12 +80,12 @@ jobs:
 
       - name: Test & Package Desktop Distributable (Unix)
         if: runner.os != 'Windows'
-        run: ./gradlew -Pshiori.desktopOnly=true :shared-core:jvmTest :shared-ui:desktopTest :desktopApp:desktopTest :desktopApp:createDistributable -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace
+        run: ./gradlew -Pshiori.desktopOnly=true :shared-core:jvmTest :shared-ui:desktopTest :desktopApp:desktopTest :desktopApp:createDistributable :desktopApp:verifyPackagedDistributable -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Test & Package Desktop Distributable (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\gradlew.bat '-Pshiori.desktopOnly=true' :shared-core:jvmTest :shared-ui:desktopTest :desktopApp:desktopTest :desktopApp:createDistributable '-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+        run: .\gradlew.bat '-Pshiori.desktopOnly=true' :shared-core:jvmTest :shared-ui:desktopTest :desktopApp:desktopTest :desktopApp:createDistributable :desktopApp:verifyPackagedDistributable '-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 
       - name: Upload Desktop Distributable
         uses: actions/upload-artifact@v4

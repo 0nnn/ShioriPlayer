@@ -417,33 +417,39 @@ class DesktopPlaybackController(
         val repo = rubyDictRepository ?: return
         rubyOverlayJob?.cancel()
         rubyOverlayJob = scope.launch(Dispatchers.IO) {
-            val overlaid = repo.resolveOverlay(
-                track = track,
-                lyrics = baseLyrics,
-                settings = settings
-            ) ?: return@launch
-            val cleaned = if (settings.lyricCleanRedundantRuby) {
-                RedundantRubyCleaner.clean(overlaid)
-            } else {
-                overlaid
-            }
-            if (_state.value.currentTrack?.uri != track.uri) return@launch
-            val current = _state.value.lyrics
-            val merged = if (!current.isEmpty && current.lines.size == cleaned.lines.size) {
-                ParsedLyrics.fromLines(
-                    cleaned.lines.mapIndexed { idx, newLine ->
-                        val tr = current.lines[idx].translation
-                        if (!tr.isNullOrBlank() && newLine.translation.isNullOrBlank()) {
-                            newLine.copy(translation = tr)
-                        } else {
-                            newLine
+            try {
+                val overlaid = repo.resolveOverlay(
+                    track = track,
+                    lyrics = baseLyrics,
+                    settings = settings
+                ) ?: return@launch
+                val cleaned = if (settings.lyricCleanRedundantRuby) {
+                    RedundantRubyCleaner.clean(overlaid)
+                } else {
+                    overlaid
+                }
+                if (_state.value.currentTrack?.uri != track.uri) return@launch
+                val current = _state.value.lyrics
+                val merged = if (!current.isEmpty && current.lines.size == cleaned.lines.size) {
+                    ParsedLyrics.fromLines(
+                        cleaned.lines.mapIndexed { idx, newLine ->
+                            val tr = current.lines[idx].translation
+                            if (!tr.isNullOrBlank() && newLine.translation.isNullOrBlank()) {
+                                newLine.copy(translation = tr)
+                            } else {
+                                newLine
+                            }
                         }
-                    }
-                )
-            } else {
-                cleaned
+                    )
+                } else {
+                    cleaned
+                }
+                publishLyricsIfCurrent(track.uri, merged)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep locally loaded lyrics intact if online dictionary lookup fails.
             }
-            publishLyricsIfCurrent(track.uri, merged)
         }
     }
 
@@ -496,6 +502,8 @@ class DesktopPlaybackController(
             } catch (ce: CancellationException) {
                 autoTranslateAttemptedKeys.remove(attemptKey)
                 throw ce
+            } catch (_: Throwable) {
+                // Keep locally loaded lyrics intact if AI translation fails unexpectedly.
             }
         }
     }

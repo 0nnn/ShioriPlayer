@@ -191,6 +191,23 @@ data class AppSettings(
         if (trackUri.isNullOrBlank()) return 0
         return trackLyricOffsets[trackUri] ?: 0
     }
+
+    override fun toString(): String {
+        val redactedKey = if (aiApiKey.isBlank()) "" else "<redacted>"
+        return "AppSettings(" +
+            "themeMode=$themeMode, uiScale=$uiScale, " +
+            "excludeUnderOneMinute=$excludeUnderOneMinute, readEmbeddedCover=$readEmbeddedCover, " +
+            "refreshEveryTime=$refreshEveryTime, songSortOrder=$songSortOrder, sortDescending=$sortDescending, " +
+            "listenHistoryEnabled=$listenHistoryEnabled, " +
+            "lyricFontSizeSp=$lyricFontSizeSp, lyricWeight=$lyricWeight, lyricLineBalance=$lyricLineBalance, " +
+            "lyricBlurEffect=$lyricBlurEffect, lyricFuriganaEnabled=$lyricFuriganaEnabled, " +
+            "nowPlayingTranslation=$nowPlayingTranslation, landscapeVerticalCjkEnabled=$landscapeVerticalCjkEnabled, " +
+            "onlineRubyDictEnabled=$onlineRubyDictEnabled, " +
+            "replayGainMode=$replayGainMode, replayGainPreampDb=$replayGainPreampDb, " +
+            "aiAutoTranslateEnabled=$aiAutoTranslateEnabled, aiApiBaseUrl=$aiApiBaseUrl, " +
+            "aiApiKey=$redactedKey, aiModel=$aiModel, aiTargetLanguage=$aiTargetLanguage, " +
+            "offsetCount=${trackLyricOffsets.size})"
+    }
 }
 
 @Serializable
