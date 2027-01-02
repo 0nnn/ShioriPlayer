@@ -1,4 +1,6 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.io.File
+import java.util.concurrent.TimeUnit
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -126,7 +128,7 @@ tasks.register("verifyPackagedDistributable") {
                     javaBin.absolutePath,
                     "-Djava.awt.headless=true",
                     "-cp",
-                    appDir.absolutePath + java.io.File.separator + "*",
+                    appDir.absolutePath + File.separator + "*",
                     "com.asahi.shiori.desktop.MainKt",
                     "--verify-packaged-runtime",
                     "--verify-result-file=${resultFile.absolutePath}"
@@ -150,7 +152,7 @@ tasks.register("verifyPackagedDistributable") {
             isDaemon = true
             start()
         }
-        val finished = process.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)
+        val finished = process.waitFor(120, TimeUnit.SECONDS)
         if (!finished) {
             process.destroyForcibly()
             error("Packaged runtime verification timed out after 120s")
